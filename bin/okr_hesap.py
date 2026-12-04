@@ -308,7 +308,7 @@ def monthly_target(rule, target, month_count):
     return target / month_count if rule == "sum" and month_count > 0 else target
 
 
-# KAYNAK: Nove Performance lib/domain/std.ts:51-54,62-75 @ f440fa2
+# KAYNAK: Nove Performance lib/domain/std.ts:46-49,57-75 @ f440fa2
 def std_figure(rollup, target, period_months, by_month, as_of, ceiling=False):
     kesim = last_completed_month(as_of)
     sayilan = [m for m in period_months if m <= kesim]
