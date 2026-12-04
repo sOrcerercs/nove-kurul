@@ -35,7 +35,7 @@ TABLO_SORGULARI = {
     "objectives": ('SELECT id, code, department_id, period_id, title_tr, owner_user_id, weight\n'
                    '  FROM public.objectives\n ORDER BY code'),
     "key_results": ('SELECT id, objective_id, title_tr, "start", "current", target, unit,\n'
-                    '       rollup::text AS rollup, weight, owner_user_id\n'
+                    '       rollup::text AS rollup, weight, owner_user_id, ceiling\n'
                     '  FROM public.key_results\n ORDER BY id'),
     "monthly": ('SELECT key_result_id, month, value\n  FROM public.kr_monthly_values'),
 }

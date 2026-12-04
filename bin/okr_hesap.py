@@ -8,7 +8,9 @@ Kağan'ın üç sayılık karşılaştırması yinelenir.
 
 Yuvarlama `kalite_veri.js_yuvarla` ile (JS `Math.round`, yarımlar yukarı). Toplamlar soldan sağa düz döngüyle.
 
-KR bir sözlüktür: `start, current, target` zorunlu; `weight`, `rollup` yoksa `None`.
+KR bir sözlüktür: `start, current, target` zorunlu; `weight`, `rollup` yoksa `None`; `ceiling` yoksa yanlış.
+
+Taşıma `d5d0e5d`'den; üst sınır (ceiling) KR'ı `04aace8`'den eklendi.
 """
 import calendar
 import math
@@ -83,8 +85,10 @@ def effective_start(kr):
     return 0 if kr.get("rollup") == "sum" else kr["start"]
 
 
-# KAYNAK: Nove Performance lib/domain/progress.ts:25-31 @ d5d0e5d
+# KAYNAK: Nove Performance lib/domain/progress.ts:25-32 @ 04aace8
 def kr_pct(kr):
+    if kr.get("ceiling"):
+        return ceiling_pct(kr)
     start = effective_start(kr)
     span = kr["target"] - start
     if span == 0:
@@ -93,8 +97,20 @@ def kr_pct(kr):
     return max(0, min(140, js_yuvarla(p)))
 
 
-# KAYNAK: Nove Performance lib/domain/progress.ts:42-44 @ d5d0e5d
+# KAYNAK: Nove Performance lib/domain/progress.ts:40-44 @ 04aace8
+def ceiling_pct(kr):
+    """Üst sınır KR'ı: tavanın altı/eşiti %100, üstü tavan / gerçekleşen; `start` yok sayılır."""
+    if kr["target"] <= 0:
+        return 0
+    if kr["current"] <= kr["target"]:
+        return 100
+    return max(0, js_yuvarla((kr["target"] / kr["current"]) * 100))
+
+
+# KAYNAK: Nove Performance lib/domain/progress.ts:55-58 @ 04aace8
 def is_measurable(kr):
+    if kr.get("ceiling"):
+        return kr["target"] > 0
     return kr["target"] != effective_start(kr)
 
 
@@ -379,6 +395,7 @@ def load_tree(rows, period_ids, as_of):
             "target": k["target"],
             "unit": k["unit"],
             "rollup": k["rollup"],
+            "ceiling": bool(k.get("ceiling")),                    # 04aace8: üst sınır KR'ı
             "weight": k["weight"],
             "owner_name": owner_name(k["owner_user_id"]),
             "latest_month": latest_month,
