@@ -71,6 +71,12 @@ class TavanTesti(unittest.TestCase):
         self.assertTrue(h.is_measurable({**self.TAVAN, "current": 0}))
         self.assertFalse(h.is_measurable({**self.TAVAN, "target": 0, "current": 0}))
 
+    def test_std_tum_tavanla_kiyaslanir(self):
+        fy = h.months_of_period("2026-09-01", "2027-08-31")
+        f = h.std_figure("sum", 24000, fy, {"2026-09": 3000}, "2026-09-30", ceiling=True)
+        self.assertEqual((f["current"], f["target"]), (3000, 24000))
+        self.assertEqual(h.kr_pct({**self.TAVAN, "current": f["current"], "target": f["target"]}), 100)
+
     def test_bayraksiz_eski_davranis(self):
         self.assertEqual(h.kr_pct({"start": 0, "target": 24000, "rollup": "sum", "current": 0}), 0)
 
@@ -575,7 +581,7 @@ class KaynakBasliklariTesti(unittest.TestCase):
     def test_kaynak_basliklari(self):
         satirlar = (KOK / "bin" / "okr_hesap.py").read_text(encoding="utf-8").splitlines()
         desen = re.compile(
-            r"^# KAYNAK: Nove Performance lib/(domain|queries)/[a-z-]+\.ts:\d+(-\d+)?(,\d+(-\d+)?)* @ (d5d0e5d|04aace8)$")
+            r"^# KAYNAK: Nove Performance lib/(domain|queries)/[a-z-]+\.ts:\d+(-\d+)?(,\d+(-\d+)?)* @ (d5d0e5d|04aace8|f440fa2)$")
         kaynaklar = [s for s in satirlar if s.startswith("# KAYNAK:")]
         self.assertTrue(kaynaklar)
         for s in kaynaklar:

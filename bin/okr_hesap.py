@@ -10,7 +10,7 @@ Yuvarlama `kalite_veri.js_yuvarla` ile (JS `Math.round`, yarımlar yukarı). Top
 
 KR bir sözlüktür: `start, current, target` zorunlu; `weight`, `rollup` yoksa `None`; `ceiling` yoksa yanlış.
 
-Taşıma `d5d0e5d`'den; üst sınır (ceiling) KR'ı `04aace8`'den eklendi.
+Taşıma `d5d0e5d`'den; üst sınır (ceiling) KR'ı `04aace8`/`f440fa2`'den eklendi.
 """
 import calendar
 import math
@@ -308,8 +308,8 @@ def monthly_target(rule, target, month_count):
     return target / month_count if rule == "sum" and month_count > 0 else target
 
 
-# KAYNAK: Nove Performance lib/domain/std.ts:44-47,55-68 @ d5d0e5d
-def std_figure(rollup, target, period_months, by_month, as_of):
+# KAYNAK: Nove Performance lib/domain/std.ts:51-54,62-75 @ f440fa2
+def std_figure(rollup, target, period_months, by_month, as_of, ceiling=False):
     kesim = last_completed_month(as_of)
     sayilan = [m for m in period_months if m <= kesim]
     k = len(sayilan)
@@ -320,7 +320,9 @@ def std_figure(rollup, target, period_months, by_month, as_of):
         return None
     return {
         "current": deger,
-        "target": monthly_target("sum", target, len(period_months)) * k if rollup == "sum" else target,
+        # Tavan KR'ı: StD de tüm dönem tavanıyla kıyaslanır (aylara bölünmez).
+        "target": (monthly_target("sum", target, len(period_months)) * k
+                   if rollup == "sum" and not ceiling else target),
         "months_counted": k,
         "months_filled": len([m for m in sayilan if m in by_month]),
     }
@@ -385,7 +387,7 @@ def load_tree(rows, period_ids, as_of):
             current = resolved["value"] if resolved["value"] is not None else effective_start(k)
             measured_by_cutoff = resolved["value"] is not None
             latest_month = resolved["latest_month"]
-            std = std_figure(k["rollup"], k["target"], period_months, by_month, as_of)
+            std = std_figure(k["rollup"], k["target"], period_months, by_month, as_of, bool(k.get("ceiling")))
 
         node = {
             "id": k["id"],
