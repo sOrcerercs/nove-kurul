@@ -18,7 +18,7 @@ import okr_veri  # noqa: E402
 URL = "postgresql://okr_okuyucu.proje:gizli-parola@ornek.pooler.test:5432/postgres"
 ORTAM = {"OKR_READONLY_URL": URL}
 KR_SUTUNLARI = ["id", "objective_id", "title_tr", "start", "current", "target", "unit",
-                "rollup", "weight", "owner_user_id"]
+                "rollup", "weight", "owner_user_id", "ceiling"]
 
 
 class _SahteImlec:
@@ -152,6 +152,7 @@ class SemaTesti(unittest.TestCase):
         self.assertIn('"start"', q["key_results"])
         self.assertIn('"current"', q["key_results"])
         self.assertIn("rollup::text", q["key_results"])
+        self.assertIn("ceiling", q["key_results"])  # üst sınır KR'ı (Nove Performance 04aace8)
 
     def test_tablolari_oku_sozluk_bicimi(self):
         sonuc, sutun = {}, {}
@@ -159,7 +160,7 @@ class SemaTesti(unittest.TestCase):
             sonuc[sql], sutun[sql] = [], []
         kr = okr_veri.TABLO_SORGULARI["key_results"]
         sutun[kr] = KR_SUTUNLARI
-        sonuc[kr] = [("k1", "o1", "KR bir", 0.0, 5.0, 10.0, "%", "avg", None, "u1")]
+        sonuc[kr] = [("k1", "o1", "KR bir", 0.0, 5.0, 10.0, "%", "avg", None, "u1", False)]
         b = _SahteBaglanti(_SahteImlec(sonuc, sutunlar=sutun))
         rows = okr_veri.tablolari_oku(b)
         self.assertEqual(sorted(rows), sorted(okr_veri.TABLO_SORGULARI))
