@@ -40,3 +40,6 @@ __pycache__/
 
 # Düzenleyici ayarları makineye özgüdür
 .vscode/
+
+# Yerel ajan yazışmaları kişisel ve müşteri bilgisi içerebilir.
+/iletisim/

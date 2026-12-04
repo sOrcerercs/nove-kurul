@@ -195,7 +195,7 @@ def kapsam_bolumu(komut, aralik, ek, kayit):
     satirlar += ["son_tamamlanan_ay=%s" % okr_hesap.last_completed_month(aralik["as_of"]),
                  "birikim=değerler her KR'ın kendi döneminin ilk ayından kesime kadar birikir; ara dilim hesaplanmaz",
                  "ana_yuzde=StD varsa StD, yoksa yıllık (sitenin rozet yüzdesi)",
-                 "hesap=Nove Performance d5d0e5d"]
+                 "hesap=Nove Performance f440fa2"]
     for anahtar, deger in (ek or {}).items():
         satirlar.append("%s=%s" % (_tek_satir(anahtar), _tek_satir(deger)))
     satirlar.append("kayit=%d" % kayit)
