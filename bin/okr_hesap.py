@@ -8,7 +8,9 @@ Kağan'ın üç sayılık karşılaştırması yinelenir.
 
 Yuvarlama `kalite_veri.js_yuvarla` ile (JS `Math.round`, yarımlar yukarı). Toplamlar soldan sağa düz döngüyle.
 
-KR bir sözlüktür: `start, current, target` zorunlu; `weight`, `rollup` yoksa `None`.
+KR bir sözlüktür: `start, current, target` zorunlu; `weight`, `rollup` yoksa `None`; `ceiling` yoksa yanlış.
+
+Taşıma `d5d0e5d`'den; üst sınır (ceiling) KR'ı `04aace8`/`f440fa2`'den eklendi.
 """
 import calendar
 import math
@@ -83,8 +85,10 @@ def effective_start(kr):
     return 0 if kr.get("rollup") == "sum" else kr["start"]
 
 
-# KAYNAK: Nove Performance lib/domain/progress.ts:25-31 @ d5d0e5d
+# KAYNAK: Nove Performance lib/domain/progress.ts:25-32 @ 04aace8
 def kr_pct(kr):
+    if kr.get("ceiling"):
+        return ceiling_pct(kr)
     start = effective_start(kr)
     span = kr["target"] - start
     if span == 0:
@@ -93,8 +97,20 @@ def kr_pct(kr):
     return max(0, min(140, js_yuvarla(p)))
 
 
-# KAYNAK: Nove Performance lib/domain/progress.ts:42-44 @ d5d0e5d
+# KAYNAK: Nove Performance lib/domain/progress.ts:40-44 @ 04aace8
+def ceiling_pct(kr):
+    """Üst sınır KR'ı: tavanın altı/eşiti %100, üstü tavan / gerçekleşen; `start` yok sayılır."""
+    if kr["target"] <= 0:
+        return 0
+    if kr["current"] <= kr["target"]:
+        return 100
+    return max(0, js_yuvarla((kr["target"] / kr["current"]) * 100))
+
+
+# KAYNAK: Nove Performance lib/domain/progress.ts:55-58 @ 04aace8
 def is_measurable(kr):
+    if kr.get("ceiling"):
+        return kr["target"] > 0
     return kr["target"] != effective_start(kr)
 
 
@@ -292,8 +308,8 @@ def monthly_target(rule, target, month_count):
     return target / month_count if rule == "sum" and month_count > 0 else target
 
 
-# KAYNAK: Nove Performance lib/domain/std.ts:44-47,55-68 @ d5d0e5d
-def std_figure(rollup, target, period_months, by_month, as_of):
+# KAYNAK: Nove Performance lib/domain/std.ts:46-49,57-75 @ f440fa2
+def std_figure(rollup, target, period_months, by_month, as_of, ceiling=False):
     kesim = last_completed_month(as_of)
     sayilan = [m for m in period_months if m <= kesim]
     k = len(sayilan)
@@ -304,7 +320,9 @@ def std_figure(rollup, target, period_months, by_month, as_of):
         return None
     return {
         "current": deger,
-        "target": monthly_target("sum", target, len(period_months)) * k if rollup == "sum" else target,
+        # Tavan KR'ı: StD de tüm dönem tavanıyla kıyaslanır (aylara bölünmez).
+        "target": (monthly_target("sum", target, len(period_months)) * k
+                   if rollup == "sum" and not ceiling else target),
         "months_counted": k,
         "months_filled": len([m for m in sayilan if m in by_month]),
     }
@@ -369,7 +387,7 @@ def load_tree(rows, period_ids, as_of):
             current = resolved["value"] if resolved["value"] is not None else effective_start(k)
             measured_by_cutoff = resolved["value"] is not None
             latest_month = resolved["latest_month"]
-            std = std_figure(k["rollup"], k["target"], period_months, by_month, as_of)
+            std = std_figure(k["rollup"], k["target"], period_months, by_month, as_of, bool(k.get("ceiling")))
 
         node = {
             "id": k["id"],
@@ -379,6 +397,7 @@ def load_tree(rows, period_ids, as_of):
             "target": k["target"],
             "unit": k["unit"],
             "rollup": k["rollup"],
+            "ceiling": bool(k.get("ceiling")),                    # 04aace8: üst sınır KR'ı
             "weight": k["weight"],
             "owner_name": owner_name(k["owner_user_id"]),
             "latest_month": latest_month,
