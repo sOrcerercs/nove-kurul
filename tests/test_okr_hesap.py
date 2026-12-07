@@ -675,6 +675,160 @@ class DegerlendirmeAgacTesti(unittest.TestCase):
         self.assertEqual([k["id"] for k in h.measured_krs_of(krs)], ["a"])
 
 
+# --- Vadesi gelen verisiz KR %0 (Nove Performance ef27c77; Bahadır Bey kararı, 2026-12-07) ---
+
+class VadeTesti(unittest.TestCase):
+    """Site: lib/domain/__tests__/std.test.ts 'lastClosedMonth' ve 'isDue' ile aynı vektörler."""
+
+    def test_entry_grace_days(self):
+        self.assertEqual(h.ENTRY_GRACE_DAYS, 10)
+
+    def test_last_closed_month(self):
+        for as_of, ay in (("2026-12-10", "2026-10"), ("2026-12-11", "2026-11"), ("2027-01-05", "2026-11"),
+                          ("2027-01-31", "2026-12"), ("2027-03-01", "2027-01")):
+            with self.subTest(as_of=as_of):
+                self.assertEqual(h.last_closed_month(as_of), ay)
+
+    def test_kesim_yoksa_vadesi_gelmez(self):
+        self.assertFalse(h.is_due("2026-09", "2026-09", None))
+
+    def test_kasim_penceresi_10_aralikta_acik(self):
+        self.assertFalse(h.is_due("2026-11", "2026-09", "2026-12-10"))
+
+    def test_kasim_penceresi_11_aralikta_kapali(self):
+        self.assertTrue(h.is_due("2026-11", "2026-09", "2026-12-11"))
+
+    def test_ay_yoksa_donemin_ilk_ayi(self):
+        self.assertFalse(h.is_due(None, "2026-11", "2026-12-10"))
+        self.assertTrue(h.is_due(None, "2026-11", "2026-12-11"))
+
+    def test_donemden_once_ay_donem_basindan_sayilir(self):
+        self.assertFalse(h.is_due("2026-01", "2026-11", "2026-12-10"))
+
+    def test_vade_degerlendirilebilirligi_gerektirir(self):
+        from datetime import date, timedelta
+        fy = h.months_of_period("2026-09-01", "2027-08-31")
+        gun = date(2026, 9, 1)
+        while gun <= date(2027, 9, 30):
+            as_of = gun.isoformat()
+            for ay in [None] + fy:
+                if h.is_due(ay, fy[0], as_of):
+                    self.assertTrue(h.is_evaluable(ay, as_of), (ay, as_of))
+            gun += timedelta(days=1)
+
+
+class SifirlananKrTesti(unittest.TestCase):
+    """Site: lib/queries/__tests__/zeroed-kr.test.ts. Dönem p26 (2026-09..2027-08); KR'lar 0 → 100, `last`."""
+    FIRST, SIXTH = M1, "2027-02"
+    PENCERE_ACIK = "2026-10-10"      # 2026-09'un giriş penceresi açık
+    PENCERE_KAPALI = "2026-10-11"    # kapandı
+
+    def _krs(self, *specs):
+        return [_tkr(ad, rollup=ek.pop("rollup", "last"), weight=w, **ek) for ad, w, ek in specs]
+
+    def _obj(self, krs, monthly, as_of):
+        depts = h.load_tree(_satirlar(key_results=krs, monthly=monthly), ["p26"], as_of)[1]
+        return depts[0]["objectives"][0], depts
+
+    def test_vadesi_gelen_verisiz_kr_yillik_ve_std_sifir(self):
+        ob, _ = self._obj(self._krs(("A", 50, {}), ("B", 50, {})), [_ay("A", self.FIRST, 100)], self.PENCERE_KAPALI)
+        p = h.obj_pair(ob)
+        self.assertEqual((p["status_pct"], p["annual"], p["std"]), (50, 50, 50))
+        self.assertEqual((p["with_std"], p["measurable"]), (2, 2))
+        b = _kr_bul([{"objectives": [ob]}], "B")
+        self.assertTrue(b["zeroed"])
+        self.assertFalse(b["has_value"])
+        bp = h.kr_pair(b)
+        self.assertEqual((bp["annual"], bp["std"], bp["with_std"]), (0, 0, 1))
+        self.assertFalse(_kr_bul([{"objectives": [ob]}], "A")["zeroed"])
+
+    def test_pencere_icinde_ortalama_disinda(self):
+        ob, _ = self._obj(self._krs(("A", 50, {}), ("B", 50, {})), [_ay("A", self.FIRST, 100)], self.PENCERE_ACIK)
+        p = h.obj_pair(ob)
+        self.assertEqual((p["status_pct"], p["annual"], p["std"]), (100, 100, 100))
+        self.assertFalse(_kr_bul([{"objectives": [ob]}], "B")["zeroed"])
+
+    def test_ozet_koprusu_pencere_kapanana_dek_disarida_sonra_sifir(self):
+        krs = [_tkr("A", rollup="last", weight=50, current=100), _tkr("B", rollup="last", weight=50)]
+        ob, _ = self._obj(krs, [], self.PENCERE_ACIK)
+        self.assertEqual(h.obj_pair(ob)["annual"], 100)
+        b = _kr_bul([{"objectives": [ob]}], "B")
+        self.assertFalse(b["zeroed"])
+        self.assertFalse(b["measured_by_cutoff"])       # köprüde measured_by_cutoff = has_value
+        self.assertTrue(_kr_bul([{"objectives": [ob]}], "A")["measured_by_cutoff"])
+        ob, _ = self._obj(krs, [], self.PENCERE_KAPALI)
+        self.assertEqual(h.obj_pair(ob)["annual"], 50)
+        self.assertTrue(_kr_bul([{"objectives": [ob]}], "B")["zeroed"])
+
+    def test_gecmis_ay_sonradan_girilince_duzelir(self):
+        krs = self._krs(("A", 50, {}), ("B", 50, {}))
+        ob, _ = self._obj(krs, [_ay("A", self.FIRST, 100)], self.PENCERE_KAPALI)
+        self.assertEqual(h.obj_pair(ob)["status_pct"], 50)
+        ob, _ = self._obj(self._krs(("A", 50, {}), ("B", 50, {})),
+                          [_ay("A", self.FIRST, 100), _ay("B", self.FIRST, 40)], self.PENCERE_KAPALI)
+        b = _kr_bul([{"objectives": [ob]}], "B")
+        self.assertFalse(b["zeroed"])
+        self.assertEqual(h.kr_pair(b)["status_pct"], 40)
+        self.assertEqual(h.obj_pair(ob)["status_pct"], 70)
+
+    def test_tavanli_verisiz_kr_sifir_yuz_degil(self):
+        ob, _ = self._obj(self._krs(("A", 50, {}), ("Tavan", 50, {"ceiling": True, "rollup": "sum"})),
+                          [_ay("A", self.FIRST, 100)], self.PENCERE_KAPALI)
+        c = _kr_bul([{"objectives": [ob]}], "Tavan")
+        self.assertTrue(c["zeroed"])
+        self.assertEqual(h.kr_pct(c), 0)
+        cp = h.kr_pair(c)
+        self.assertEqual((cp["annual"], cp["std"]), (0, 0))
+        p = h.obj_pair(ob)
+        self.assertEqual((p["annual"], p["std"]), (50, 50))
+
+    def test_degerlendirmesi_sonra_baslayan_sifirlanmaz(self):
+        ob, _ = self._obj(self._krs(("A", 50, {}), ("B", 50, {"evaluation_from": self.SIXTH})),
+                          [_ay("A", self.FIRST, 100)], self.PENCERE_KAPALI)
+        b = _kr_bul([{"objectives": [ob]}], "B")
+        self.assertFalse(b["zeroed"])
+        self.assertFalse(b["evaluable"])
+        self.assertEqual(h.obj_pair(ob)["status_pct"], 100)
+
+    def test_olculemeyen_verisiz_kr_vadesi_gelse_de_disarida(self):
+        ob, _ = self._obj(self._krs(("A", 50, {}), ("B", 50, {"target": 0})),
+                          [_ay("A", self.FIRST, 100)], self.PENCERE_KAPALI)
+        p = h.obj_pair(ob)
+        self.assertEqual((p["annual"], p["std"]), (100, 100))
+        self.assertEqual((p["with_std"], p["measurable"]), (1, 1))
+        self.assertFalse(_kr_bul([{"objectives": [ob]}], "B")["zeroed"])   # isMeasurable koşulu
+
+    def test_agirlik_60_sifir_40_tam_kirk(self):
+        ob, _ = self._obj(self._krs(("Bos", 60, {}), ("Tam", 40, {})), [_ay("Tam", self.FIRST, 100)],
+                          self.PENCERE_KAPALI)
+        p = h.obj_pair(ob)
+        self.assertEqual((p["annual"], p["std"]), (40, 40))
+
+    def test_kesimden_sonra_satiri_olan_vadesi_gelince_sifir(self):
+        """Site: evaluation-from.test.ts 'a due evaluable KR with no value by the cutoff counts as 0%'."""
+        ob, _ = self._obj(self._krs(("Uygun", 50, {}), ("Bos", 50, {})),
+                          [_ay("Uygun", self.FIRST, 100), _ay("Bos", M4, 80)], "2026-10-31")
+        p = h.obj_pair(ob)
+        self.assertEqual((p["status_pct"], p["std"]), (50, 50))
+        bos = _kr_bul([{"objectives": [ob]}], "Bos")
+        self.assertTrue(bos["evaluable"])
+        self.assertFalse(bos["measured_by_cutoff"])
+        self.assertTrue(bos["zeroed"])
+        self.assertEqual(h.kr_pct(bos), 0)
+
+    def test_sifirlanan_kr_measured_krs_of_ve_std_krs_of_icinde(self):
+        z = _pkr(id="z", measured_by_cutoff=False, zeroed=True, current=0)
+        self.assertEqual([k["id"] for k in h.measured_krs_of([z])], ["z"])
+        self.assertEqual([k["id"] for k in h.std_krs_of([z])], ["z"])
+        self.assertEqual(h.std_krs_of([_pkr(zeroed=True, start=5, target=5, rollup="last")]), [])
+        self.assertEqual(h.measured_krs_of([_pkr(zeroed=True, measured_by_cutoff=False, evaluable=False)]), [])
+
+    def test_kr_pct_sifirlanan_tavandan_once(self):
+        self.assertEqual(h.kr_pct({"start": 0, "current": 0, "target": 100, "ceiling": True}), 100)
+        self.assertEqual(h.kr_pct({"start": 0, "current": 0, "target": 100, "ceiling": True, "zeroed": True}), 0)
+        self.assertEqual(h.kr_pct({"start": 0, "current": 80, "target": 100, "zeroed": True}), 0)
+
+
 class DonemAraligiTesti(unittest.TestCase):
     def test_periods_in_range(self):
         def p(id_, s, e):
@@ -696,7 +850,7 @@ class KaynakBasliklariTesti(unittest.TestCase):
     def test_kaynak_basliklari(self):
         satirlar = (KOK / "bin" / "okr_hesap.py").read_text(encoding="utf-8").splitlines()
         desen = re.compile(
-            r"^# KAYNAK: Nove Performance lib/(domain|queries)/[a-z-]+\.ts:\d+(-\d+)?(,\d+(-\d+)?)* @ (d5d0e5d|04aace8|f440fa2|dc93e57|b1cff8d)$")
+            r"^# KAYNAK: Nove Performance lib/(domain|queries)/[a-z-]+\.ts:\d+(-\d+)?(,\d+(-\d+)?)* @ (d5d0e5d|04aace8|f440fa2|dc93e57|b1cff8d|ef27c77|3f9ab7c)$")
         kaynaklar = [s for s in satirlar if s.startswith("# KAYNAK:")]
         self.assertTrue(kaynaklar)
         for s in kaynaklar:

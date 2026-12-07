@@ -12,7 +12,9 @@ KR bir sözlüktür: `start, current, target` zorunlu; `weight`, `rollup` yoksa 
 Ağaç düğümünde ayrıca `evaluation_from` (`YYYY-MM` ya da `None`) ve `evaluable` vardır.
 
 Taşıma `d5d0e5d`'den; üst sınır (ceiling) KR'ı `04aace8`/`f440fa2`'den, ilk değerlendirme ayı
-(`evaluation_from`) `dc93e57`/`b1cff8d`'den (site dalının ucu `6de62f9`) eklendi.
+(`evaluation_from`) `dc93e57`/`b1cff8d`'den (site dalının ucu `6de62f9`) eklendi. Vadesi gelen verisiz KR'ın %0
+sayılması (`last_closed_month`, `is_due`, `zeroed`; Bahadır Bey kararı, 2026-12-07) `ef27c77`'den; ölçülemeyen
+KR'ın sıfırlanmaması `3f9ab7c`'den.
 """
 import calendar
 import math
@@ -87,8 +89,11 @@ def effective_start(kr):
     return 0 if kr.get("rollup") == "sum" else kr["start"]
 
 
-# KAYNAK: Nove Performance lib/domain/progress.ts:25-32 @ 04aace8
+# KAYNAK: Nove Performance lib/domain/progress.ts:28-36 @ ef27c77
 def kr_pct(kr):
+    # Sıfırlanan KR (vadesi gelmiş, verisiz) doğrudan 0: tavan kuralından önce, "veri yok" %100 okunmasın.
+    if kr.get("zeroed"):
+        return 0
     if kr.get("ceiling"):
         return ceiling_pct(kr)
     start = effective_start(kr)
@@ -313,6 +318,30 @@ def is_evaluable(evaluation_from, as_of):
     return evaluation_from <= last_completed_month(as_of)
 
 
+# KAYNAK: Nove Performance lib/domain/monthly.ts:141 @ ef27c77
+ENTRY_GRACE_DAYS = 10
+
+
+# KAYNAK: Nove Performance lib/domain/std.ts:40-44 @ ef27c77
+def last_closed_month(as_of):
+    """Veri giriş penceresi `as_of`'ta kapanmış son ay: ay M'nin penceresi M+1'in 10. günü sonunda kapanır."""
+    yil, ay, gun = (int(x) for x in as_of.split("-"))
+    geri = 1 if gun > ENTRY_GRACE_DAYS else 2
+    indeks = yil * 12 + (ay - 1) - geri
+    return f"{indeks // 12:04d}-{indeks % 12 + 1:02d}"
+
+
+# KAYNAK: Nove Performance lib/domain/std.ts:53-62 @ ef27c77
+def is_due(evaluation_from, period_first_month, as_of):
+    """KR'ın vadesi geldi mi: ilk değerlendirme ayının (dönemin ilk ayından erken değil) penceresi kapandı.
+    Kesim yoksa hiç gelmez. Vade `is_evaluable`'ı gerektirir (`last_closed_month` < `last_completed_month`)."""
+    if as_of is None:
+        return False
+    from_ = (evaluation_from if evaluation_from is not None and evaluation_from > period_first_month
+             else period_first_month)
+    return from_ <= last_closed_month(as_of)
+
+
 # KAYNAK: Nove Performance lib/domain/monthly-table.ts:14-16 @ d5d0e5d
 def monthly_target(rule, target, month_count):
     return target / month_count if rule == "sum" and month_count > 0 else target
@@ -345,12 +374,18 @@ def periods_in_range(periods, from_, to):
 
 
 # KAYNAK: Nove Performance lib/queries/tree.ts:154-332 @ b1cff8d
+# KAYNAK: Nove Performance lib/queries/tree.ts:242,245,255,289,296-310,329-332 @ 3f9ab7c
 # ek alan: okr_veri eksik-veri için — KR düğümünde `period_months`, `filled_months` (sitede yok; hesap değiştirmez)
 def load_tree(rows, period_ids, as_of):
     """Kesimle okunan ağaç. Sitenin kesimsiz dalı (tree.ts:201-203) taşınmaz: `as_of` zorunludur.
 
     `bridge`: KR'ın kendi döneminin aylarında hiç aylık satırı yok (tree.ts:255-256 koşulunun değili);
-    `current` saklı özettir, ölçülmüş sayılır.
+    `current` saklı özettir. ef27c77'den beri ölçülmüş sayılması `has_value`'ya bağlı: özet `effective_start`'ta
+    duruyorsa ölçüm değildir.
+
+    `has_value`: kesime kadar dönem içinde girilmiş değer var mı (köprüde: özet `effective_start`'tan farklı mı).
+    `zeroed` (Bahadır Bey, 2026-12-07): değerlendirilebilir, vadesi gelmiş (`is_due`), değersiz ve ölçülebilir
+    KR; yıllık ve StD'ye %0 girer (`kr_pct` bayrağı okur, tavan dahil).
 
     `evaluable` veriden bağımsız, yalnız tarihle (tree.ts:291-292): köprü KR'ı da alır; veri girilmiş KR da ayı
     bitene kadar dışarıda kalır. Değerler (`current`, `std`) korunur; ortalamalar onu `measured_krs_of` ve
@@ -388,11 +423,13 @@ def load_tree(rows, period_ids, as_of):
         current = k["current"]
         latest_month = None
         measured_by_cutoff = True
+        has_value = k["current"] != effective_start(k)
         std = None
 
         by_month = by_month_by_kr.get(k["id"])
         period_id = period_id_by_objective.get(k["objective_id"])
         period_months = period_months_of(period_id) if period_id else []
+        period_first_month = period_months[0] if period_months else None
         measurable = any(m in by_month for m in period_months) if by_month else False
         bridge = not (by_month and measurable)
         if not bridge:
@@ -400,8 +437,19 @@ def load_tree(rows, period_ids, as_of):
             resolved = value_for_range(k["rollup"], months, by_month, period_months)
             current = resolved["value"] if resolved["value"] is not None else effective_start(k)
             measured_by_cutoff = resolved["value"] is not None
+            has_value = resolved["value"] is not None
             latest_month = resolved["latest_month"]
             std = std_figure(k["rollup"], k["target"], period_months, by_month, as_of, bool(k.get("ceiling")))
+        else:
+            # Köprü: `effective_start`'taki saklı özet ölçüm değildir; vadesi gelene dek dışarıda, sonra `zeroed`.
+            measured_by_cutoff = has_value
+
+        evaluable = is_evaluable(k.get("evaluation_from"), as_of)
+        zeroed = (evaluable
+                  and period_first_month is not None
+                  and is_due(k.get("evaluation_from"), period_first_month, as_of)
+                  and not has_value
+                  and is_measurable(k))
 
         node = {
             "id": k["id"],
@@ -416,8 +464,10 @@ def load_tree(rows, period_ids, as_of):
             "owner_name": owner_name(k["owner_user_id"]),
             "latest_month": latest_month,
             "measured_by_cutoff": measured_by_cutoff,
+            "has_value": has_value,                               # b7b5a79: girilmiş değer var mı
             "evaluation_from": k.get("evaluation_from"),         # b1cff8d: ilk değerlendirme ayı
-            "evaluable": is_evaluable(k.get("evaluation_from"), as_of),
+            "evaluable": evaluable,
+            "zeroed": zeroed,                                     # ef27c77: vadesi gelmiş verisiz KR, %0
             "std": std,
             "bridge": bridge,
             "period_months": list(period_months),                 # ek alan: okr_veri eksik-veri için
@@ -444,12 +494,12 @@ def load_tree(rows, period_ids, as_of):
     return periods, depts
 
 
-# KAYNAK: Nove Performance lib/queries/tree.ts:360-362 @ b1cff8d
+# KAYNAK: Nove Performance lib/queries/tree.ts:401-403 @ 3f9ab7c
 def measured_krs_of(krs):
-    """Yıllık ortalamaya giren KR'lar: değerlendirilebilir ve kesime kadar ölçülmüş. Atılan KR'ın ağırlığı kalanlar
-    arasında yeniden oranlanır (`obj_pct` verilen KR'ların ağırlığına böler). Bekleyen yönetim kararı (Bahadır Bey):
-    "Veri Bekleniyor" KR %0 sayılırsa yalnız buradaki `measured_by_cutoff` koşulu ve `std_krs_of` değişir."""
-    return [kr for kr in krs if kr["measured_by_cutoff"] and kr["evaluable"]]
+    """Yıllık ortalamaya giren KR'lar: değerlendirilebilir ve ya kesime kadar ölçülmüş ya da `zeroed` (vadesi gelmiş
+    verisiz KR, %0 — Bahadır Bey, 2026-12-07). Atılan KR'ın ağırlığı kalanlar arasında yeniden oranlanır (`obj_pct`
+    verilen KR'ların ağırlığına böler). Ölçülemeyen KR aşağıda `obj_pct`'te düşer."""
+    return [kr for kr in krs if kr["evaluable"] and (kr["measured_by_cutoff"] or kr.get("zeroed"))]
 
 
 # KAYNAK: Nove Performance lib/queries/tree.ts:351-356 @ d5d0e5d
@@ -458,11 +508,17 @@ def measured_only(depts):
             for d in depts]
 
 
-# KAYNAK: Nove Performance lib/queries/std.ts:51-57 @ b1cff8d
+# KAYNAK: Nove Performance lib/queries/std.ts:53-61 @ ef27c77
 def std_krs_of(krs):
     out = []
     for kr in krs:
-        if not kr["evaluable"] or kr["std"] is None:
+        if not kr["evaluable"]:
+            continue
+        if kr.get("zeroed"):                # olduğu gibi girer: `kr_pct` bayrağı okur, StD %0
+            if is_measurable(kr):
+                out.append(kr)
+            continue
+        if kr["std"] is None:
             continue
         swapped = {**kr, "current": kr["std"]["current"], "target": kr["std"]["target"]}
         if is_measurable(swapped):
@@ -470,8 +526,9 @@ def std_krs_of(krs):
     return out
 
 
-# KAYNAK: Nove Performance lib/queries/std.ts:60-61 @ b1cff8d
+# KAYNAK: Nove Performance lib/queries/std.ts:68-69 @ ef27c77
 def _measurable_count(krs):
+    """Kapsamın paydası: değerlendirilebilir ölçülebilir KR'lar; `zeroed` KR hem paydada hem (std_krs_of) payda."""
     return len([k for k in krs if k["evaluable"] and is_measurable(k)])
 
 

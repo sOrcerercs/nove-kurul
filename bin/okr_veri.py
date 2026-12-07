@@ -198,9 +198,11 @@ def kapsam_bolumu(komut, aralik, ek, kayit):
     if n > 1 and aralik.get("birlesik", True):
         satirlar.append("birlesik=evet — aralık %d dönemi kapsıyor; site gibi birleştirildi" % n)
     satirlar += ["son_tamamlanan_ay=%s" % okr_hesap.last_completed_month(aralik["as_of"]),
+                 "son_kapanan_ay=%s (veri giriş penceresi kapanmış son ay; ilk değerlendirme ayı buna kadar olup "
+                 "kesime kadar verisi olmayan ölçülebilir KR %%0 sayılır)" % okr_hesap.last_closed_month(aralik["as_of"]),
                  "birikim=değerler her KR'ın kendi döneminin ilk ayından kesime kadar birikir; ara dilim hesaplanmaz",
                  "ana_yuzde=StD varsa StD, yoksa yıllık (sitenin rozet yüzdesi)",
-                 "hesap=Nove Performance 6de62f9"]
+                 "hesap=Nove Performance 3f9ab7c"]
     for anahtar, deger in (ek or {}).items():
         satirlar.append("%s=%s" % (_tek_satir(anahtar), _tek_satir(deger)))
     satirlar.append("kayit=%d" % kayit)
@@ -273,6 +275,11 @@ VERI_YOK = "kesime kadar aylık veri yok"
 # olan seviye. Yüzde 0 değil `—` basılır; site de yüzde yerine bu etiketi gösterir.
 DEGERLENDIRME_DISI = "Değerlendirme Dışı"
 SEVIYE_DISARIDA = "değerlendirme dışı (KR'ların ilk değerlendirme ayı tamamlanmadı)"
+# Vadesi gelen verisiz KR (Nove Performance ef27c77/3f9ab7c, Bahadır Bey kararı 2026-12-07): ilk değerlendirme ayının veri
+# giriş penceresi kapandı, kesime kadar değer yok → yıllık ve StD'ye %0 girer. Sitede durum "Veri Bekleniyor"
+# kalır, satır notu "Puana %0 olarak giriyor".
+VERI_BEKLENIYOR = "Veri Bekleniyor"
+SIFIR_SAYILDI = "veri yok, %0 sayıldı"
 
 
 def sayi_yaz(x):
@@ -298,7 +305,8 @@ def cift_yaz(cift, olculebilir, sebep=OLCULEBILIR_YOK):
 
 
 def _olcumlu_olculebilir(krs):
-    """Ölçülmüş ağaçta ölçülebilir KR'lar (`progress.ts:73` + `lib/queries/tree.ts:360-362 @ b1cff8d`)."""
+    """Ölçülmüş ağaçta ölçülebilir KR'lar (`progress.ts:73` + `lib/queries/tree.ts:401-403 @ 3f9ab7c`); %0 sayılan
+    (`zeroed`) KR dahil."""
     return [k for k in okr_hesap.measured_krs_of(krs) if okr_hesap.is_measurable(k)]
 
 
@@ -325,6 +333,11 @@ def _kr_sayimi(krs):
     olculemeyen = len([k for k in degerlendirilen if not okr_hesap.is_measurable(k)])
     olculmeyen = len([k for k in degerlendirilen if okr_hesap.is_measurable(k) and not k["measured_by_cutoff"]])
     return olculmeyen, olculemeyen, len(krs) - len(degerlendirilen)
+
+
+def _sifir_sayisi(krs):
+    """Ölçülmeyenlerin %0 sayılanları (`zeroed`); kalan ölçülmeyenler ortalamanın dışında, veri bekliyor."""
+    return len([k for k in krs if k.get("zeroed")])
 
 
 def en_dusuk_kr(obj):
@@ -390,16 +403,18 @@ def objektifler_bas(baglanti, args, bugun):
             if dusuk is None:
                 dusuk_yazi = "yok"
             else:
+                ek_not = (", " + SIFIR_SAYILDI if dusuk.get("zeroed")
+                          else ", özetten" if dusuk["bridge"] else "")
                 dusuk_yazi = "%s (%%%s, agirlik=%s%s)" % (
                     _tek_satir(dusuk["title_tr"]), sayi_yaz(okr_hesap.kr_pair(dusuk)["status_pct"]),
-                    _agirlik_yaz(dusuk.get("weight")), ", özetten" if dusuk["bridge"] else "")
+                    _agirlik_yaz(dusuk.get("weight")), ek_not)
             satirlar.append(
-                "- %s / %s %s: donem=%s agirlik=%s %s kr=%d olculmeyen=%d olculemeyen=%d degerlendirme_disi=%d sorumlu=%s "
-                "en_dusuk_kr=%s"
+                "- %s / %s %s: donem=%s agirlik=%s %s kr=%d olculmeyen=%d sifir_sayilan=%d olculemeyen=%d "
+                "degerlendirme_disi=%d sorumlu=%s en_dusuk_kr=%s"
                 % (_tek_satir(d["name_tr"]), _tek_satir(o["code"]), _tek_satir(o["title_tr"]),
                    _tek_satir(kod_by_period.get(o["period_id"], "yok")), _agirlik_yaz(o.get("weight")),
                    _cift_kapsamli(okr_hesap.obj_pair(o), o["krs"]),
-                   len(o["krs"]), olculmeyen, olculemeyen, disarida, _tek_satir(o["owner_name"]) or "yok", dusuk_yazi))
+                   len(o["krs"]), olculmeyen, _sifir_sayisi(o["krs"]), olculemeyen, disarida, _tek_satir(o["owner_name"]) or "yok", dusuk_yazi))
     print("\n".join([kapsam_bolumu("objektifler", aralik, ek, len(satirlar))] + (satirlar or ["- objective yok"])))
     return 0
 
@@ -438,10 +453,10 @@ def sirket_bas(baglanti, args, bugun):
         ek["checkin_notu"] = "Nove PYS'de check-in kaydı yok"
     cikti = [kapsam_bolumu("sirket", aralik, ek, len(krlar)),
              "- sirket: %s" % _cift_kapsamli(okr_hesap.company_pair(depts), krlar),
-             "- sayim: bolum=%d objective=%d kr=%d olculebilir=%d olculmeyen=%d olculemeyen=%d degerlendirme_disi=%d "
-             "ozetten=%d" % (
+             "- sayim: bolum=%d objective=%d kr=%d olculebilir=%d olculmeyen=%d sifir_sayilan=%d olculemeyen=%d "
+             "degerlendirme_disi=%d ozetten=%d" % (
                  len(depts), len(objektifler), len(krlar), len(krlar) - olculemeyen - disarida, olculmeyen,
-                 olculemeyen, disarida,
+                 _sifir_sayisi(krlar), olculemeyen, disarida,
                  len([k for k in krlar if k["bridge"]])),
              _dagilim_yaz("kr_dagilimi", kr_yuzdeleri),
              _dagilim_yaz("objective_dagilimi", obj_yuzdeleri),
@@ -476,6 +491,8 @@ def _kr_sebebi(k):
         return "değerlendirme dışı (%s sonunda başlar)" % _tek_satir(k["evaluation_from"] or "yok")
     if not okr_hesap.is_measurable(k):
         return OLCULEMIYOR
+    if k.get("zeroed"):
+        return None                 # yüzdesi var (%0); `kr_satiri` ayrıca işaretler
     if not k["measured_by_cutoff"]:
         return VERI_YOK
     return None
@@ -494,7 +511,10 @@ def kr_satiri(d, o, k):
         cift = okr_hesap.kr_pair(k)
         yuzde = "yuzde=%s std=%s yillik=%s durum=%s" % (
             sayi_yaz(cift["status_pct"]), "yok" if cift["std"] is None else sayi_yaz(cift["std"]),
-            sayi_yaz(cift["annual"]), okr_hesap.DURUM_ADLARI[okr_hesap.status_of(cift["status_pct"])])
+            sayi_yaz(cift["annual"]),
+            VERI_BEKLENIYOR if k.get("zeroed") else okr_hesap.DURUM_ADLARI[okr_hesap.status_of(cift["status_pct"])])
+        if k.get("zeroed"):
+            yuzde += " sebep=%s" % SIFIR_SAYILDI
     else:
         durum = DEGERLENDIRME_DISI if not k["evaluable"] else "—"
         yuzde = "yuzde=— std=yok yillik=— durum=%s sebep=%s" % (durum, sebep)
@@ -503,7 +523,7 @@ def kr_satiri(d, o, k):
         _kr_adi(d, o, k), sayi_yaz(k["target"]), sayi_yaz(okr_hesap.effective_start(k)), su_an, kalan, _tek_satir(k["unit"] or "") or "yok",
         _tek_satir(k["rollup"]), yuzde, _tek_satir(k["latest_month"] or "yok"), _agirlik_yaz(k.get("weight")),
         _tek_satir(k["owner_name"]) or "yok")
-    if k["bridge"]:
+    if k["bridge"] and not k.get("zeroed"):     # %0 sayılanın saklı özeti değer değil
         satir += " not=%s" % KOPRU_NOTU
     if oran_kr_mi(k):
         satir += " oran_notu=evet"
@@ -554,6 +574,7 @@ def eksik_veri_bas(baglanti, args, bugun):
     son_ay = okr_hesap.last_completed_month(aralik["as_of"])
     gruplar = {"hic": [], "kesime_kadar": [], "son_ay": []}
     disarida = 0
+    sifir = 0
     for d, o, k in _kr_listesi(secilen):
         if not k["evaluable"]:
             disarida += 1           # "Değerlendirme Dışı", "Veri Bekleniyor"dan önce gelir: eksik veri sayılmaz
@@ -566,11 +587,13 @@ def eksik_veri_bas(baglanti, args, bugun):
             grup = "son_ay"
         else:
             continue
-        gruplar[grup].append("- %s: kural=%s son_dolu_ay=%s sorumlu=%s" % (
+        gruplar[grup].append("- %s: kural=%s son_dolu_ay=%s sorumlu=%s%s" % (
             _kr_adi(d, o, k), _tek_satir(k["rollup"]), _tek_satir(k["latest_month"] or "yok"),
-            _tek_satir(k["owner_name"]) or "yok"))
+            _tek_satir(k["owner_name"]) or "yok", " not=" + SIFIR_SAYILDI if k.get("zeroed") else ""))
+        sifir += 1 if k.get("zeroed") else 0
     for ad, satirlar in gruplar.items():
         ek[ad] = str(len(satirlar))
+    ek["sifir_sayilan"] = str(sifir)
     ek["degerlendirme_disi"] = str(disarida)
     cikti = [kapsam_bolumu("eksik-veri", aralik, ek, sum(len(v) for v in gruplar.values()))]
     for ad, baslik in (("hic", "## hic aylik verisi yok"), ("kesime_kadar", "## kesime kadar verisi yok"),

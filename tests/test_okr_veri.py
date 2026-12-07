@@ -67,10 +67,10 @@ class _SahteBaglanti:
         self.kapandi = True
 
 
-def _kos(argv, baglanti=None, ortam=ORTAM, baglan=None):
+def _kos(argv, baglanti=None, ortam=ORTAM, baglan=None, bugun="2026-11-13"):
     tampon = io.StringIO()
     with redirect_stdout(tampon):
-        kod = okr_veri.main(argv, ortam=ortam, baglan=baglan or (lambda url: baglanti), bugun="2026-11-13")
+        kod = okr_veri.main(argv, ortam=ortam, baglan=baglan or (lambda url: baglanti), bugun=bugun)
     return kod, tampon.getvalue()
 
 
@@ -463,12 +463,13 @@ class ObjektiflerKomutuTesti(unittest.TestCase):
         self.assertEqual(
             _satir(c, "- Satış / O1 "),
             "- Satış / O1 Satış deneme hedefi: donem=p-2026-fy agirlik=yok yuzde=82 std=82 yillik=40 "
-            "durum=Beklenen std_kapsam=2/2 kr=2 olculmeyen=0 olculemeyen=0 degerlendirme_disi=0 sorumlu=Deniz Örnek "
+            "durum=Beklenen std_kapsam=2/2 kr=2 olculmeyen=0 sifir_sayilan=0 olculemeyen=0 degerlendirme_disi=0 sorumlu=Deniz Örnek "
             "en_dusuk_kr=%s (%%63, agirlik=yok)" % KR2_BASLIK)
         self.assertEqual(
             _satir(c, "- Finans / O1 "),
             "- Finans / O1 Finans deneme hedefi: donem=p-2026-fy agirlik=yok yuzde=— std=yok yillik=— durum=— "
-            "sebep=ölçülebilir KR yok kr=1 olculmeyen=0 olculemeyen=1 degerlendirme_disi=0 sorumlu=Ada Deneme en_dusuk_kr=yok")
+            "sebep=ölçülebilir KR yok kr=1 olculmeyen=0 sifir_sayilan=0 olculemeyen=1 degerlendirme_disi=0 sorumlu=Ada Deneme "
+            "en_dusuk_kr=yok")
 
     def test_objektifler_agirlikli(self):
         kod, c = _kos(["objektifler", "--donem", "p-2026-fy", "--bolum", "satis"],
@@ -503,7 +504,8 @@ class SirketKomutuTesti(unittest.TestCase):
         govde = satirlar[satirlar.index("kayit=3") + 1:]
         self.assertEqual(govde, [
             "- sirket: yuzde=82 std=82 yillik=40 durum=Beklenen std_kapsam=2/2",
-            "- sayim: bolum=3 objective=2 kr=3 olculebilir=2 olculmeyen=0 olculemeyen=1 degerlendirme_disi=0 ozetten=0",
+            "- sayim: bolum=3 objective=2 kr=3 olculebilir=2 olculmeyen=0 sifir_sayilan=0 olculemeyen=1 degerlendirme_disi=0 "
+            "ozetten=0",
             "- kr_dagilimi (n=2): Beklenenin Üzerinde=0 (%0) · Beklenen=1 (%50) · Beklenenin Altında=1 (%50) · "
             "Gelişime Açık=0 (%0) · Başlamadı=0 (%0)",
             "- objective_dagilimi (n=1): Beklenenin Üzerinde=0 (%0) · Beklenen=1 (%100) · "
@@ -541,30 +543,37 @@ class SirketKomutuTesti(unittest.TestCase):
 
 
 class SebepTesti(unittest.TestCase):
-    """B7: ölçülebilir KR var ama kesime kadar ölçülmemişse sebep `kesime kadar aylık veri yok`'tur."""
+    """B7: ölçülebilir KR var ama kesime kadar ölçülmemişse sebep `kesime kadar aylık veri yok`'tur — ilk
+    değerlendirme ayının veri giriş penceresi açıkken. `PENCERE_ACIK` (2026-10-05): 2026-09 tamamlandı, penceresi
+    2026-10-10'a dek açık. Pencere kapanınca aynı KR'lar %0 sayılır (`SifirSayilanTesti`)."""
     VERI_YOK = "yuzde=— std=yok yillik=— durum=— sebep=kesime kadar aylık veri yok"
     OLCULEBILIR_YOK = "yuzde=— std=yok yillik=— durum=— sebep=ölçülebilir KR yok"
+    PENCERE_ACIK = "2026-10-05"
 
     def test_bolumler_kesimden_sonra(self):
-        kod, c = _kos(["bolumler", "--donem", "p-2026-fy"], _okr_baglantisi(kesimden_sonra=True))
+        kod, c = _kos(["bolumler", "--donem", "p-2026-fy"], _okr_baglantisi(kesimden_sonra=True),
+                      bugun=self.PENCERE_ACIK)
         self.assertEqual(kod, 0)
         self.assertEqual(_satir(c, "- Satış:"), "- Satış: %s objective=1 kr=2" % self.VERI_YOK)
         self.assertEqual(_satir(c, "- Finans:"), "- Finans: %s objective=1 kr=1" % self.OLCULEBILIR_YOK)
 
     def test_objektifler_kesimden_sonra(self):
-        kod, c = _kos(["objektifler", "--donem", "p-2026-fy"], _okr_baglantisi(kesimden_sonra=True))
+        kod, c = _kos(["objektifler", "--donem", "p-2026-fy"], _okr_baglantisi(kesimden_sonra=True),
+                      bugun=self.PENCERE_ACIK)
         self.assertEqual(kod, 0)
         satir = _satir(c, "- Satış / O1 ")
-        self.assertIn(" %s kr=2 olculmeyen=2 olculemeyen=0 " % self.VERI_YOK, satir)
+        self.assertIn(" %s kr=2 olculmeyen=2 sifir_sayilan=0 olculemeyen=0 " % self.VERI_YOK, satir)
         self.assertTrue(satir.endswith("en_dusuk_kr=yok"))
         self.assertIn(" %s kr=1 " % self.OLCULEBILIR_YOK, _satir(c, "- Finans / O1 "))
 
     def test_sirket_kesimden_sonra(self):
-        kod, c = _kos(["sirket", "--donem", "p-2026-fy"], _okr_baglantisi(kesimden_sonra=True))
+        kod, c = _kos(["sirket", "--donem", "p-2026-fy"], _okr_baglantisi(kesimden_sonra=True),
+                      bugun=self.PENCERE_ACIK)
         self.assertEqual(kod, 0)
         self.assertEqual(_satir(c, "- sirket:"), "- sirket: %s" % self.VERI_YOK)
         self.assertEqual(_satir(c, "- sayim:"),
-                         "- sayim: bolum=3 objective=2 kr=3 olculebilir=2 olculmeyen=2 olculemeyen=1 degerlendirme_disi=0 ozetten=0")
+                         "- sayim: bolum=3 objective=2 kr=3 olculebilir=2 olculmeyen=2 sifir_sayilan=0 olculemeyen=1 "
+                         "degerlendirme_disi=0 ozetten=0")
         self.assertTrue(_satir(c, "- kr_dagilimi").startswith("- kr_dagilimi (n=0): "))
 
     def test_en_dusuk_kr_ozetten_isaretli(self):
@@ -618,16 +627,17 @@ class KrKomutuTesti(unittest.TestCase):
             "- Finans / O1 / Finans KR deneme: hedef=5 baslangic=5 su_an=5 kalan=0 birim=adet kural=last "
             "yuzde=— std=yok yillik=— durum=— sebep=ölçülemiyor (hedef = başlangıç) son_dolu_ay=2026-10 "
             "agirlik=yok sorumlu=Ada Deneme")
+        # K4 ve K3: 2026-09'un penceresi kapandı (2026-10-10), kesime kadar değer yok → %0 sayılır (ef27c77)
         self.assertEqual(
             _satir(c, "- Satış / O1 / %s: hedef=" % K4_BASLIK),
             "- Satış / O1 / %s: hedef=100 baslangic=0 su_an=— kalan=— birim=adet kural=sum "
-            "yuzde=— std=yok yillik=— durum=— sebep=kesime kadar aylık veri yok son_dolu_ay=yok "
+            "yuzde=0 std=0 yillik=0 durum=Veri Bekleniyor sebep=veri yok, %%0 sayıldı son_dolu_ay=yok "
             "agirlik=yok sorumlu=yok" % K4_BASLIK)
         self.assertEqual(
             _satir(c, "- Satış / O1 / %s: hedef=" % K3_BASLIK),
-            "- Satış / O1 / %s: hedef=10 baslangic=0 su_an=0 kalan=10 birim=adet kural=last "
-            "yuzde=0 std=yok yillik=0 durum=Başlamadı son_dolu_ay=yok agirlik=yok sorumlu=Deniz Örnek "
-            "not=aylık satır yok; saklı özet değer" % K3_BASLIK)
+            "- Satış / O1 / %s: hedef=10 baslangic=0 su_an=— kalan=— birim=adet kural=last "
+            "yuzde=0 std=0 yillik=0 durum=Veri Bekleniyor sebep=veri yok, %%0 sayıldı son_dolu_ay=yok "
+            "agirlik=yok sorumlu=Deniz Örnek" % K3_BASLIK)
         k5 = _satir(c, "- Satış / O1 / %s: hedef=" % K5_BASLIK)
         self.assertEqual(
             k5, "- Satış / O1 / %s: hedef=100 baslangic=0 su_an=0 kalan=100 birim=adet kural=sum "
@@ -698,8 +708,13 @@ class KrKomutuTesti(unittest.TestCase):
     def test_kr_olculemeyenler_bolumu(self):
         kod, c = _kos(["kr", "--donem", "p-2026-fy"], _uc_kr_baglantisi())
         self.assertEqual(kod, 0)
-        self.assertEqual(_alt_bolum(c, "## olculemeyenler"), [
+        self.assertEqual(_alt_bolum(c, "## olculemeyenler"), [      # %0 sayılan K3/K4 yüzde taşır: burada yok
             "- Finans / O1 / Finans KR deneme: ölçülemiyor (hedef = başlangıç)",
+        ])
+        kod, c = _kos(["kr", "--donem", "p-2026-fy"], _uc_kr_baglantisi(), bugun="2026-10-05")
+        self.assertEqual(_alt_bolum(c, "## olculemeyenler"), [      # pencere açık: K3/K4 veri bekliyor
+            "- Finans / O1 / Finans KR deneme: ölçülemiyor (hedef = başlangıç)",
+            "- Satış / O1 / %s: kesime kadar aylık veri yok" % K3_BASLIK,
             "- Satış / O1 / %s: kesime kadar aylık veri yok" % K4_BASLIK,
         ])
         kod, c = _kos(["kr", "--donem", "p-2026-fy", "--bolum", "Satış"], _okr_baglantisi())
@@ -731,8 +746,11 @@ class EksikVeriKomutuTesti(unittest.TestCase):
         self.assertEqual(kod, 0)
         self.assertTrue(c.startswith("## kapsam\n"))
         hic, kesime, son_ay = (_alt_bolum(c, b) for b in self.BASLIKLAR)
-        self.assertEqual(hic, ["- Satış / O1 / %s: kural=last son_dolu_ay=yok sorumlu=Deniz Örnek" % K3_BASLIK])
-        self.assertEqual(kesime, ["- Satış / O1 / %s: kural=sum son_dolu_ay=yok sorumlu=yok" % K4_BASLIK])
+        # K3, K4: 2026-09'un penceresi kapandı → %0 sayılır, satırda işaretli (ef27c77)
+        self.assertEqual(hic, ["- Satış / O1 / %s: kural=last son_dolu_ay=yok sorumlu=Deniz Örnek "
+                               "not=veri yok, %%0 sayıldı" % K3_BASLIK])
+        self.assertEqual(kesime, ["- Satış / O1 / %s: kural=sum son_dolu_ay=yok sorumlu=yok "
+                                  "not=veri yok, %%0 sayıldı" % K4_BASLIK])
         self.assertEqual(son_ay,
                          ["- Satış / O1 / %s: kural=sum son_dolu_ay=2026-09 sorumlu=Deniz Örnek" % K6_BASLIK])
         satirlar = c.splitlines()
@@ -791,7 +809,7 @@ def _satis_hepsi_disarida():
 class DegerlendirmeDisiTesti(unittest.TestCase):
     def test_kapsam_hesap_surumu(self):
         _, c = _kos(["bolumler", "--donem", "p-2026-fy"], _okr_baglantisi())
-        self.assertIn("hesap=Nove Performance 6de62f9", c.splitlines())
+        self.assertIn("hesap=Nove Performance 3f9ab7c", c.splitlines())
 
     def test_sema_yeni_sutun_izni(self):
         sorgular = dict(okr_veri.sema_sorgulari())
@@ -853,10 +871,10 @@ class DegerlendirmeDisiTesti(unittest.TestCase):
 
     def test_objektif_ve_sirket_sayimi(self):
         _, c = _kos(["objektifler", "--donem", "p-2026-fy", "--bolum", "satis"], _disarida_baglantisi())
-        self.assertIn(" kr=3 olculmeyen=0 olculemeyen=0 degerlendirme_disi=1 ", _satir(c, "- Satış / O1 "))
+        self.assertIn(" kr=3 olculmeyen=0 sifir_sayilan=0 olculemeyen=0 degerlendirme_disi=1 ", _satir(c, "- Satış / O1 "))
         _, c = _kos(["sirket", "--donem", "p-2026-fy"], _disarida_baglantisi())
         self.assertEqual(_satir(c, "- sayim:"),
-                         "- sayim: bolum=3 objective=2 kr=4 olculebilir=2 olculmeyen=0 olculemeyen=1 "
+                         "- sayim: bolum=3 objective=2 kr=4 olculebilir=2 olculmeyen=0 sifir_sayilan=0 olculemeyen=1 "
                          "degerlendirme_disi=1 ozetten=0")
 
     def test_eksik_veri_disaridakini_listelemez(self):
@@ -876,6 +894,67 @@ class DegerlendirmeDisiTesti(unittest.TestCase):
             self.assertIn(s, c.splitlines())
         _, c = _kos(["eksik-veri", "--donem", "p-2026-fy"], _okr_baglantisi())
         self.assertIn("degerlendirme_disi=0", c.splitlines())
+
+
+# Vadesi gelen verisiz KR %0 (Nove Performance ef27c77; Bahadır Bey kararı, 2026-12-07). BUGUN 2026-11-13: veri
+# giriş penceresi kapanan son ay 2026-10; dönem 2026-09'da başladığı için ilk ayı belirsiz KR'ın vadesi geldi.
+SIFIR = "veri yok, %0 sayıldı"
+
+
+class SifirSayilanTesti(unittest.TestCase):
+    def test_kapsam_son_kapanan_ay(self):
+        _, c = _kos(["bolumler", "--donem", "p-2026-fy"], _okr_baglantisi())
+        self.assertIn("son_kapanan_ay=2026-10 (veri giriş penceresi kapanmış son ay; ilk değerlendirme ayı buna "
+                      "kadar olup kesime kadar verisi olmayan ölçülebilir KR %0 sayılır)", c.splitlines())
+        _, c = _kos(["bolumler", "--donem", "p-2026-fy"], _okr_baglantisi(), bugun="2026-11-10")
+        self.assertTrue(any(s.startswith("son_kapanan_ay=2026-09 ") for s in c.splitlines()))
+
+    def test_seviyeler_sifir(self):
+        b = _okr_baglantisi(kesimden_sonra=True)
+        _, c = _kos(["bolumler", "--donem", "p-2026-fy"], b)
+        self.assertEqual(_satir(c, "- Satış:"),
+                         "- Satış: yuzde=0 std=0 yillik=0 durum=Başlamadı std_kapsam=2/2 objective=1 kr=2")
+        self.assertEqual(_satir(c, "- Finans:"),     # ölçülemeyen KR %0'a dönmez
+                         "- Finans: yuzde=— std=yok yillik=— durum=— sebep=ölçülebilir KR yok objective=1 kr=1")
+        _, c = _kos(["objektifler", "--donem", "p-2026-fy"], _okr_baglantisi(kesimden_sonra=True))
+        satir = _satir(c, "- Satış / O1 ")
+        self.assertIn(" yuzde=0 std=0 yillik=0 durum=Başlamadı std_kapsam=2/2 kr=2 olculmeyen=2 sifir_sayilan=2 "
+                      "olculemeyen=0 ", satir)
+        self.assertTrue(satir.endswith("en_dusuk_kr=Satış KR bir deneme cirosu (%%0, agirlik=yok, %s)" % SIFIR))
+        _, c = _kos(["sirket", "--donem", "p-2026-fy"], _okr_baglantisi(kesimden_sonra=True))
+        self.assertEqual(_satir(c, "- sirket:"), "- sirket: yuzde=0 std=0 yillik=0 durum=Başlamadı std_kapsam=2/2")
+        self.assertEqual(_satir(c, "- sayim:"),
+                         "- sayim: bolum=3 objective=2 kr=3 olculebilir=2 olculmeyen=2 sifir_sayilan=2 olculemeyen=1 "
+                         "degerlendirme_disi=0 ozetten=0")
+        self.assertTrue(_satir(c, "- kr_dagilimi").startswith("- kr_dagilimi (n=2): "))
+
+    def test_agirlikli_ortalamaya_kendi_agirligiyla_girer(self):
+        # Satış O1: k1 ağırlık 60, k2 40; k2'nin aylık satırı yok ve saklı özeti başlangıçta → %0
+        b = _okr_baglantisi(agirliklar=(60.0, 40.0))
+        q = okr_veri.TABLO_SORGULARI["monthly"]
+        b.imlec.sonuclar[q] = [x for x in b.imlec.sonuclar[q] if x[0] != "k2"]
+        _, c = _kos(["objektifler", "--donem", "p-2026-fy", "--bolum", "satis"], b)
+        # k1 sum: 200/1200 yıllık 17, StD 200/(1200/12*2)=100 → ağırlıklı yıllık 17*0.6=10, StD 100*0.6=60
+        self.assertIn(" yuzde=60 std=60 yillik=10 ", _satir(c, "- Satış / O1 "))
+        self.assertIn(" sifir_sayilan=1 ", _satir(c, "- Satış / O1 "))
+
+    def test_kopru_degerli_kr_notunu_korur(self):
+        _, c = _kos(["kr", "--donem", "p-2026-fy", "--bolum", "satis"], _okr_baglantisi(kopru_k2=True))
+        k2 = _satir(c, "- Satış / O1 / %s: hedef=" % KR2_BASLIK)
+        self.assertIn(" su_an=60 ", k2)
+        self.assertIn(" not=%s" % okr_veri.KOPRU_NOTU, k2)
+        self.assertNotIn(SIFIR, k2)
+
+    def test_eksik_veri_sifir_sayilani_isaretler(self):
+        # işaretli satırlar: EksikVeriKomutuTesti.test_eksik_veri_uc_grup
+        kod, c = _kos(["eksik-veri", "--donem", "p-2026-fy"], _uc_kr_baglantisi())
+        self.assertEqual(kod, 0)
+        self.assertEqual(c.count("not=" + SIFIR), 2)
+        self.assertIn("sifir_sayilan=2", c.splitlines())
+        # pencere açıkken aynı KR'lar listede, ama %0 sayılmadıkları için işaretsiz
+        _, c = _kos(["eksik-veri", "--donem", "p-2026-fy"], _uc_kr_baglantisi(), bugun="2026-10-05")
+        self.assertNotIn(SIFIR, c)
+        self.assertIn("sifir_sayilan=0", c.splitlines())
 
 
 class FiksturTesti(unittest.TestCase):
