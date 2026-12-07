@@ -463,12 +463,12 @@ class ObjektiflerKomutuTesti(unittest.TestCase):
         self.assertEqual(
             _satir(c, "- Satış / O1 "),
             "- Satış / O1 Satış deneme hedefi: donem=p-2026-fy agirlik=yok yuzde=82 std=82 yillik=40 "
-            "durum=Beklenen std_kapsam=2/2 kr=2 olculmeyen=0 olculemeyen=0 sorumlu=Deniz Örnek "
+            "durum=Beklenen std_kapsam=2/2 kr=2 olculmeyen=0 olculemeyen=0 degerlendirme_disi=0 sorumlu=Deniz Örnek "
             "en_dusuk_kr=%s (%%63, agirlik=yok)" % KR2_BASLIK)
         self.assertEqual(
             _satir(c, "- Finans / O1 "),
             "- Finans / O1 Finans deneme hedefi: donem=p-2026-fy agirlik=yok yuzde=— std=yok yillik=— durum=— "
-            "sebep=ölçülebilir KR yok kr=1 olculmeyen=0 olculemeyen=1 sorumlu=Ada Deneme en_dusuk_kr=yok")
+            "sebep=ölçülebilir KR yok kr=1 olculmeyen=0 olculemeyen=1 degerlendirme_disi=0 sorumlu=Ada Deneme en_dusuk_kr=yok")
 
     def test_objektifler_agirlikli(self):
         kod, c = _kos(["objektifler", "--donem", "p-2026-fy", "--bolum", "satis"],
@@ -503,7 +503,7 @@ class SirketKomutuTesti(unittest.TestCase):
         govde = satirlar[satirlar.index("kayit=3") + 1:]
         self.assertEqual(govde, [
             "- sirket: yuzde=82 std=82 yillik=40 durum=Beklenen std_kapsam=2/2",
-            "- sayim: bolum=3 objective=2 kr=3 olculebilir=2 olculmeyen=0 olculemeyen=1 ozetten=0",
+            "- sayim: bolum=3 objective=2 kr=3 olculebilir=2 olculmeyen=0 olculemeyen=1 degerlendirme_disi=0 ozetten=0",
             "- kr_dagilimi (n=2): Beklenenin Üzerinde=0 (%0) · Beklenen=1 (%50) · Beklenenin Altında=1 (%50) · "
             "Gelişime Açık=0 (%0) · Başlamadı=0 (%0)",
             "- objective_dagilimi (n=1): Beklenenin Üzerinde=0 (%0) · Beklenen=1 (%100) · "
@@ -564,7 +564,7 @@ class SebepTesti(unittest.TestCase):
         self.assertEqual(kod, 0)
         self.assertEqual(_satir(c, "- sirket:"), "- sirket: %s" % self.VERI_YOK)
         self.assertEqual(_satir(c, "- sayim:"),
-                         "- sayim: bolum=3 objective=2 kr=3 olculebilir=2 olculmeyen=2 olculemeyen=1 ozetten=0")
+                         "- sayim: bolum=3 objective=2 kr=3 olculebilir=2 olculmeyen=2 olculemeyen=1 degerlendirme_disi=0 ozetten=0")
         self.assertTrue(_satir(c, "- kr_dagilimi").startswith("- kr_dagilimi (n=0): "))
 
     def test_en_dusuk_kr_ozetten_isaretli(self):
@@ -832,6 +832,50 @@ class DegerlendirmeDisiTesti(unittest.TestCase):
         _, c = _kos(["sirket", "--donem", "p-2026-fy"], _satis_hepsi_disarida())
         self.assertIn("- gelisime_acik_kr=0 (%59 ve altı; Başlamadı dahil)", c.splitlines())
         self.assertTrue(_satir(c, "- objective_dagilimi").startswith("- objective_dagilimi (n=0): "))
+
+    # --- inceleme düzeltmeleri: "Değerlendirme Dışı", "Veri Bekleniyor"dan önce gelir ---
+
+    @staticmethod
+    def _dkr(start, target, evaluable, measured=True):
+        return {"start": start, "current": start, "target": target, "rollup": "last",
+                "measured_by_cutoff": measured, "evaluable": evaluable, "std": None}
+
+    def test_sebep_disaridaki_olculebilir_kr_veri_yok_demez(self):
+        krs = [self._dkr(5, 5, True), self._dkr(0, 100, False, measured=False)]
+        self.assertEqual(okr_veri._sebep(krs), okr_veri.OLCULEBILIR_YOK)
+        krs = [self._dkr(5, 5, True), self._dkr(0, 100, True, measured=False)]
+        self.assertEqual(okr_veri._sebep(krs), okr_veri.VERI_YOK)
+
+    def test_kr_sayimi_disaridakini_ayri_sayar(self):
+        krs = [self._dkr(0, 100, True, measured=False), self._dkr(5, 5, True),
+               self._dkr(0, 100, False, measured=False), self._dkr(5, 5, False)]
+        self.assertEqual(okr_veri._kr_sayimi(krs), (1, 1, 2))
+
+    def test_objektif_ve_sirket_sayimi(self):
+        _, c = _kos(["objektifler", "--donem", "p-2026-fy", "--bolum", "satis"], _disarida_baglantisi())
+        self.assertIn(" kr=3 olculmeyen=0 olculemeyen=0 degerlendirme_disi=1 ", _satir(c, "- Satış / O1 "))
+        _, c = _kos(["sirket", "--donem", "p-2026-fy"], _disarida_baglantisi())
+        self.assertEqual(_satir(c, "- sayim:"),
+                         "- sayim: bolum=3 objective=2 kr=4 olculebilir=2 olculmeyen=0 olculemeyen=1 "
+                         "degerlendirme_disi=1 ozetten=0")
+
+    def test_eksik_veri_disaridakini_listelemez(self):
+        ek = [("s12", "os", "Satış dışarıda köprü deneme", 0.0, 0.0, 100.0, "adet", "sum", None, "u1", False,
+               "2026-11"),
+              ("s13", "os", "Satış dışarıda eksik ay deneme", 0.0, 0.0, 100.0, "adet", "sum", None, "u1", False,
+               "2026-11"),
+              ("s14", "os", "Satış dışarıda kesimden sonra deneme", 0.0, 0.0, 100.0, "adet", "sum", None, "u1",
+               False, "2026-11")]
+        aylik = [("s13", "2026-09", 1.0), ("s14", "2026-12", 1.0)]
+        kod, c = _kos(["eksik-veri", "--donem", "p-2026-fy"], _okr_baglantisi(ek_krlar=ek, ek_aylik=aylik))
+        self.assertEqual(kod, 0)
+        for b in EksikVeriKomutuTesti.BASLIKLAR:
+            with self.subTest(baslik=b):
+                self.assertEqual(_alt_bolum(c, b), ["- yok"])
+        for s in ("hic=0", "kesime_kadar=0", "son_ay=0", "degerlendirme_disi=3", "kayit=0"):
+            self.assertIn(s, c.splitlines())
+        _, c = _kos(["eksik-veri", "--donem", "p-2026-fy"], _okr_baglantisi())
+        self.assertIn("degerlendirme_disi=0", c.splitlines())
 
 
 class FiksturTesti(unittest.TestCase):
