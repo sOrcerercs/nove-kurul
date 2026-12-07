@@ -18,7 +18,7 @@ import okr_veri  # noqa: E402
 URL = "postgresql://okr_okuyucu.proje:gizli-parola@ornek.pooler.test:5432/postgres"
 ORTAM = {"OKR_READONLY_URL": URL}
 KR_SUTUNLARI = ["id", "objective_id", "title_tr", "start", "current", "target", "unit",
-                "rollup", "weight", "owner_user_id", "ceiling"]
+                "rollup", "weight", "owner_user_id", "ceiling", "evaluation_from"]
 
 
 class _SahteImlec:
@@ -153,6 +153,7 @@ class SemaTesti(unittest.TestCase):
         self.assertIn('"current"', q["key_results"])
         self.assertIn("rollup::text", q["key_results"])
         self.assertIn("ceiling", q["key_results"])  # üst sınır KR'ı (Nove Performance 04aace8)
+        self.assertIn("evaluation_from", q["key_results"])  # ilk değerlendirme ayı (Nove Performance 6de62f9)
 
     def test_tablolari_oku_sozluk_bicimi(self):
         sonuc, sutun = {}, {}
@@ -160,7 +161,7 @@ class SemaTesti(unittest.TestCase):
             sonuc[sql], sutun[sql] = [], []
         kr = okr_veri.TABLO_SORGULARI["key_results"]
         sutun[kr] = KR_SUTUNLARI
-        sonuc[kr] = [("k1", "o1", "KR bir", 0.0, 5.0, 10.0, "%", "avg", None, "u1", False)]
+        sonuc[kr] = [("k1", "o1", "KR bir", 0.0, 5.0, 10.0, "%", "avg", None, "u1", False, "2027-06")]
         b = _SahteBaglanti(_SahteImlec(sonuc, sutunlar=sutun))
         rows = okr_veri.tablolari_oku(b)
         self.assertEqual(sorted(rows), sorted(okr_veri.TABLO_SORGULARI))
@@ -386,11 +387,16 @@ class YardimciTesti(unittest.TestCase):
         self.assertEqual(okr_veri.sayi_yaz(-0.001), "0")
 
     def test_cift_yaz(self):
-        cift = {"annual": 40, "std": None, "status_pct": 40, "with_std": 0, "measurable": 2}
+        cift = {"annual": 40, "std": None, "status_pct": 40, "with_std": 0, "measurable": 2, "out_of_scope": False}
         self.assertEqual(okr_veri.cift_yaz(cift, True),
                          "yuzde=40 std=yok yillik=40 durum=Gelişime Açık std_kapsam=0/2")
         self.assertEqual(okr_veri.cift_yaz(cift, False),
                          "yuzde=— std=yok yillik=— durum=— sebep=ölçülebilir KR yok")
+        disarida = {"annual": 0, "std": None, "status_pct": 0, "with_std": 0, "measurable": 0, "out_of_scope": True}
+        for olculebilir in (True, False):
+            self.assertEqual(okr_veri.cift_yaz(disarida, olculebilir),
+                             "yuzde=— std=yok yillik=— durum=Değerlendirme Dışı "
+                             "sebep=değerlendirme dışı (KR'ların ilk değerlendirme ayı tamamlanmadı)")
 
 
 class BolumlerKomutuTesti(unittest.TestCase):
@@ -476,7 +482,7 @@ class ObjektiflerKomutuTesti(unittest.TestCase):
     def test_en_dusuk_kr_esitlikte_buyuk_agirlik(self):
         def kr(id_, pct_current, w):
             return {"id": id_, "title_tr": id_, "start": 0, "current": pct_current, "target": 100,
-                    "rollup": "last", "weight": w, "measured_by_cutoff": True, "std": None}
+                    "rollup": "last", "weight": w, "measured_by_cutoff": True, "std": None, "evaluable": True}
         o = {"krs": [kr("a", 40, 10.0), kr("b", 40, 30.0), kr("c", 40, None), kr("d", 90, 60.0)]}
         self.assertEqual(okr_veri.en_dusuk_kr(o)["id"], "b")
         o = {"krs": [kr("a", 40, None), kr("b", 40, None)]}
@@ -757,6 +763,75 @@ class EksikVeriKomutuTesti(unittest.TestCase):
         self.assertEqual(krlar["s6"]["filled_months"], ["2026-09", "2026-10"])
         self.assertEqual(krlar["s6"]["period_months"][0], "2026-09")
         self.assertEqual(len(krlar["s6"]["period_months"]), 12)
+
+
+# İlk değerlendirme ayı (Nove Performance 6de62f9). BUGUN 2026-11-13: son tamamlanan ay 2026-10, 2026-11'den
+# başlayan KR dışarıda. Fikstür satırlarına `ceiling` ve `evaluation_from` eklenir (12 sütun).
+DISARIDA_BASLIK = "Satış dışarıda deneme"
+DISARIDA_SEBEP = "değerlendirme dışı (2026-11 sonunda başlar)"
+SEVIYE_DISARIDA = ("yuzde=— std=yok yillik=— durum=Değerlendirme Dışı "
+                   "sebep=değerlendirme dışı (KR'ların ilk değerlendirme ayı tamamlanmadı)")
+
+
+def _disarida_baglantisi():
+    """Satış O1'e veri girilmiş ama değerlendirmesi 2026-11 sonunda başlayan bir KR."""
+    return _okr_baglantisi(
+        ek_krlar=[("s11", "os", DISARIDA_BASLIK, 0.0, 0.0, 100.0, "adet", "last", None, "u1", False, "2026-11")],
+        ek_aylik=[("s11", "2026-09", 50.0)])
+
+
+def _satis_hepsi_disarida():
+    """Satış O1'in iki KR'ı da 2026-11'den değerlendirilir; Finans aynen kalır."""
+    b = _okr_baglantisi()
+    q = okr_veri.TABLO_SORGULARI["key_results"]
+    b.imlec.sonuclar[q] = [x + (False, "2026-11") if x[1] == "os" else x for x in b.imlec.sonuclar[q]]
+    return b
+
+
+class DegerlendirmeDisiTesti(unittest.TestCase):
+    def test_kapsam_hesap_surumu(self):
+        _, c = _kos(["bolumler", "--donem", "p-2026-fy"], _okr_baglantisi())
+        self.assertIn("hesap=Nove Performance 6de62f9", c.splitlines())
+
+    def test_sema_yeni_sutun_izni(self):
+        sorgular = dict(okr_veri.sema_sorgulari())
+        self.assertIn("degerlendirme_ayi_izni", sorgular)
+        self.assertIn("has_column_privilege(current_user, 'public.key_results', 'evaluation_from', 'SELECT')",
+                      sorgular["degerlendirme_ayi_izni"])
+        _, cikti = _kos(["sema"], _SahteBaglanti(_SahteImlec()))
+        self.assertIn("- degerlendirme_ayi_izni:", cikti)
+
+    def test_veri_var_ama_disarida_yuzdeyi_degistirmez(self):
+        _, c = _kos(["objektifler", "--donem", "p-2026-fy", "--bolum", "satis"], _disarida_baglantisi())
+        satir = _satir(c, "- Satış / O1 ")
+        self.assertIn(" yuzde=82 std=82 yillik=40 durum=Beklenen std_kapsam=2/2 kr=3 ", satir)
+        self.assertTrue(satir.endswith("en_dusuk_kr=%s (%%63, agirlik=yok)" % KR2_BASLIK))
+        _, c = _kos(["bolumler", "--donem", "p-2026-fy", "--bolum", "satis"], _disarida_baglantisi())
+        self.assertEqual(_satir(c, "- Satış:"),
+                         "- Satış: yuzde=82 std=82 yillik=40 durum=Beklenen std_kapsam=2/2 objective=1 kr=3")
+        _, c = _kos(["sirket", "--donem", "p-2026-fy"], _disarida_baglantisi())
+        self.assertEqual(_satir(c, "- sirket:"), "- sirket: yuzde=82 std=82 yillik=40 durum=Beklenen std_kapsam=2/2")
+        self.assertTrue(_satir(c, "- kr_dagilimi").startswith("- kr_dagilimi (n=2): "))
+
+    def test_kr_satiri_degeri_gosterir_yuzdeyi_gostermez(self):
+        _, c = _kos(["kr", "--donem", "p-2026-fy", "--bolum", "satis"], _disarida_baglantisi())
+        self.assertEqual(
+            _satir(c, "- Satış / O1 / %s: hedef=" % DISARIDA_BASLIK),
+            "- Satış / O1 / %s: hedef=100 baslangic=0 su_an=50 kalan=50 birim=adet kural=last "
+            "yuzde=— std=yok yillik=— durum=Değerlendirme Dışı sebep=%s son_dolu_ay=2026-09 agirlik=yok "
+            "sorumlu=Deniz Örnek" % (DISARIDA_BASLIK, DISARIDA_SEBEP))
+        self.assertEqual(_alt_bolum(c, "## olculemeyenler"),
+                         ["- Satış / O1 / %s: %s" % (DISARIDA_BASLIK, DISARIDA_SEBEP)])
+
+    def test_hepsi_disarida_seviye_sifir_degil(self):
+        _, c = _kos(["bolumler", "--donem", "p-2026-fy", "--bolum", "satis"], _satis_hepsi_disarida())
+        self.assertEqual(_satir(c, "- Satış:"), "- Satış: %s objective=1 kr=2" % SEVIYE_DISARIDA)
+        _, c = _kos(["objektifler", "--donem", "p-2026-fy", "--bolum", "satis"], _satis_hepsi_disarida())
+        self.assertIn(" agirlik=yok %s kr=2 " % SEVIYE_DISARIDA, _satir(c, "- Satış / O1 "))
+        self.assertTrue(_satir(c, "- Satış / O1 ").endswith(" en_dusuk_kr=yok"))
+        _, c = _kos(["sirket", "--donem", "p-2026-fy"], _satis_hepsi_disarida())
+        self.assertIn("- gelisime_acik_kr=0 (%59 ve altı; Başlamadı dahil)", c.splitlines())
+        self.assertTrue(_satir(c, "- objective_dagilimi").startswith("- objective_dagilimi (n=0): "))
 
 
 class FiksturTesti(unittest.TestCase):

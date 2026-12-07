@@ -35,7 +35,7 @@ TABLO_SORGULARI = {
     "objectives": ('SELECT id, code, department_id, period_id, title_tr, owner_user_id, weight\n'
                    '  FROM public.objectives\n ORDER BY code'),
     "key_results": ('SELECT id, objective_id, title_tr, "start", "current", target, unit,\n'
-                    '       rollup::text AS rollup, weight, owner_user_id, ceiling\n'
+                    '       rollup::text AS rollup, weight, owner_user_id, ceiling, evaluation_from\n'
                     '  FROM public.key_results\n ORDER BY id'),
     "monthly": ('SELECT key_result_id, month, value\n  FROM public.kr_monthly_values'),
 }
@@ -78,6 +78,11 @@ SELECT column_name, privilege_type
 """),
         ("eposta_izni",
          "SELECT has_column_privilege(current_user, 'public.users', 'email', 'SELECT') AS eposta_okunur"),
+        # İlk değerlendirme ayı (Nove Performance 6de62f9). Sütun yoksa (site migration'ı inmemiş) satır
+        # `okunamadı` der; `false` ise okr_okuyucu'ya sütun izni gerekir — Kağan verir.
+        ("degerlendirme_ayi_izni",
+         "SELECT has_column_privilege(current_user, 'public.key_results', 'evaluation_from', 'SELECT') "
+         "AS degerlendirme_ayi_okunur"),
         ("app_settings_okunur", "SELECT count(*) FROM public.app_settings"),
         ("oturum", "SELECT current_setting('default_transaction_read_only') AS salt_okunur, "
                    "current_setting('statement_timeout') AS zaman_asimi"),
@@ -195,7 +200,7 @@ def kapsam_bolumu(komut, aralik, ek, kayit):
     satirlar += ["son_tamamlanan_ay=%s" % okr_hesap.last_completed_month(aralik["as_of"]),
                  "birikim=değerler her KR'ın kendi döneminin ilk ayından kesime kadar birikir; ara dilim hesaplanmaz",
                  "ana_yuzde=StD varsa StD, yoksa yıllık (sitenin rozet yüzdesi)",
-                 "hesap=Nove Performance f440fa2"]
+                 "hesap=Nove Performance 6de62f9"]
     for anahtar, deger in (ek or {}).items():
         satirlar.append("%s=%s" % (_tek_satir(anahtar), _tek_satir(deger)))
     satirlar.append("kayit=%d" % kayit)
@@ -264,6 +269,10 @@ def bolum_bul(depts, ad):
 
 OLCULEBILIR_YOK = "ölçülebilir KR yok"
 VERI_YOK = "kesime kadar aylık veri yok"
+# Sitenin durum etiketi (Nove Performance 6de62f9): ilk değerlendirme ayı bitmemiş KR ya da KR'larının hepsi böyle
+# olan seviye. Yüzde 0 değil `—` basılır; site de yüzde yerine bu etiketi gösterir.
+DEGERLENDIRME_DISI = "Değerlendirme Dışı"
+SEVIYE_DISARIDA = "değerlendirme dışı (KR'ların ilk değerlendirme ayı tamamlanmadı)"
 
 
 def sayi_yaz(x):
@@ -276,7 +285,10 @@ def _agirlik_yaz(w):
 
 
 def cift_yaz(cift, olculebilir, sebep=OLCULEBILIR_YOK):
-    """O7: ana yüzde `status_pct` (StD varsa StD), yıllık yanında. Ölçülmüş ölçülebilir KR yoksa `—` ve sebep (B7)."""
+    """O7: ana yüzde `status_pct` (StD varsa StD), yıllık yanında. Ölçülmüş ölçülebilir KR yoksa `—` ve sebep (B7).
+    Seviye değerlendirme dışıysa (`out_of_scope`) yüzde `—`, durum `Değerlendirme Dışı`: 0 bir sonuç değildir."""
+    if cift["out_of_scope"]:
+        return "yuzde=— std=yok yillik=— durum=%s sebep=%s" % (DEGERLENDIRME_DISI, SEVIYE_DISARIDA)
     if not olculebilir:
         return "yuzde=— std=yok yillik=— durum=— sebep=%s" % sebep
     return "yuzde=%s std=%s yillik=%s durum=%s std_kapsam=%d/%d" % (
@@ -452,7 +464,10 @@ def _kr_adi(d, o, k):
 
 
 def _kr_sebebi(k):
-    """`—` taşıyan KR'ın sebebi (B7), yoksa `None`. Ölçülemeyen KR ölçülmeyen sayılmaz (`_kr_sayimi` gibi)."""
+    """`—` taşıyan KR'ın sebebi (B7), yoksa `None`. Ölçülemeyen KR ölçülmeyen sayılmaz (`_kr_sayimi` gibi).
+    Değerlendirme dışı her şeyden önce gelir (sitede `krStatusOf`, lib/domain/kr-status.ts:18-22 @ dc93e57)."""
+    if not k["evaluable"]:
+        return "değerlendirme dışı (%s sonunda başlar)" % _tek_satir(k["evaluation_from"] or "yok")
     if not okr_hesap.is_measurable(k):
         return OLCULEMIYOR
     if not k["measured_by_cutoff"]:
@@ -475,7 +490,8 @@ def kr_satiri(d, o, k):
             sayi_yaz(cift["status_pct"]), "yok" if cift["std"] is None else sayi_yaz(cift["std"]),
             sayi_yaz(cift["annual"]), okr_hesap.DURUM_ADLARI[okr_hesap.status_of(cift["status_pct"])])
     else:
-        yuzde = "yuzde=— std=yok yillik=— durum=— sebep=%s" % sebep
+        durum = DEGERLENDIRME_DISI if not k["evaluable"] else "—"
+        yuzde = "yuzde=— std=yok yillik=— durum=%s sebep=%s" % (durum, sebep)
     satir = ("- %s: hedef=%s baslangic=%s su_an=%s kalan=%s birim=%s kural=%s %s son_dolu_ay=%s agirlik=%s "
              "sorumlu=%s") % (
         _kr_adi(d, o, k), sayi_yaz(k["target"]), sayi_yaz(okr_hesap.effective_start(k)), su_an, kalan, _tek_satir(k["unit"] or "") or "yok",

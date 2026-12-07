@@ -9,8 +9,10 @@ Kağan'ın üç sayılık karşılaştırması yinelenir.
 Yuvarlama `kalite_veri.js_yuvarla` ile (JS `Math.round`, yarımlar yukarı). Toplamlar soldan sağa düz döngüyle.
 
 KR bir sözlüktür: `start, current, target` zorunlu; `weight`, `rollup` yoksa `None`; `ceiling` yoksa yanlış.
+Ağaç düğümünde ayrıca `evaluation_from` (`YYYY-MM` ya da `None`) ve `evaluable` vardır.
 
-Taşıma `d5d0e5d`'den; üst sınır (ceiling) KR'ı `04aace8`/`f440fa2`'den eklendi.
+Taşıma `d5d0e5d`'den; üst sınır (ceiling) KR'ı `04aace8`/`f440fa2`'den, ilk değerlendirme ayı
+(`evaluation_from`) `dc93e57`/`b1cff8d`'den (site dalının ucu `6de62f9`) eklendi.
 """
 import calendar
 import math
@@ -303,6 +305,14 @@ def last_completed_month(as_of):
     return f"{onceki_yil:04d}-{onceki_ay:02d}"
 
 
+# KAYNAK: Nove Performance lib/domain/std.ts:29-32 @ dc93e57
+def is_evaluable(evaluation_from, as_of):
+    """KR sayılıyor mu: ilk değerlendirme ayı (`YYYY-MM`) kesimde tamamen bitmiş olmalı. Ay ya da kesim yoksa evet."""
+    if evaluation_from is None or as_of is None:
+        return True
+    return evaluation_from <= last_completed_month(as_of)
+
+
 # KAYNAK: Nove Performance lib/domain/monthly-table.ts:14-16 @ d5d0e5d
 def monthly_target(rule, target, month_count):
     return target / month_count if rule == "sum" and month_count > 0 else target
@@ -334,13 +344,17 @@ def periods_in_range(periods, from_, to):
                   key=lambda p: p["starts_on"])
 
 
-# KAYNAK: Nove Performance lib/queries/tree.ts:139-314 @ d5d0e5d
+# KAYNAK: Nove Performance lib/queries/tree.ts:154-332 @ b1cff8d
 # ek alan: okr_veri eksik-veri için — KR düğümünde `period_months`, `filled_months` (sitede yok; hesap değiştirmez)
 def load_tree(rows, period_ids, as_of):
     """Kesimle okunan ağaç. Sitenin kesimsiz dalı (tree.ts:201-203) taşınmaz: `as_of` zorunludur.
 
-    `bridge`: KR'ın kendi döneminin aylarında hiç aylık satırı yok (tree.ts:240-241 koşulunun değili);
+    `bridge`: KR'ın kendi döneminin aylarında hiç aylık satırı yok (tree.ts:255-256 koşulunun değili);
     `current` saklı özettir, ölçülmüş sayılır.
+
+    `evaluable` veriden bağımsız, yalnız tarihle (tree.ts:291-292): köprü KR'ı da alır; veri girilmiş KR da ayı
+    bitene kadar dışarıda kalır. Değerler (`current`, `std`) korunur; ortalamalar onu `measured_krs_of` ve
+    `std_krs_of` ile atlar.
     """
     wanted = set(period_ids)
     periods = [{"id": p["id"], "code": p["code"]} for p in rows["periods"] if p["id"] in wanted]
@@ -402,6 +416,8 @@ def load_tree(rows, period_ids, as_of):
             "owner_name": owner_name(k["owner_user_id"]),
             "latest_month": latest_month,
             "measured_by_cutoff": measured_by_cutoff,
+            "evaluation_from": k.get("evaluation_from"),         # b1cff8d: ilk değerlendirme ayı
+            "evaluable": is_evaluable(k.get("evaluation_from"), as_of),
             "std": std,
             "bridge": bridge,
             "period_months": list(period_months),                 # ek alan: okr_veri eksik-veri için
@@ -428,9 +444,12 @@ def load_tree(rows, period_ids, as_of):
     return periods, depts
 
 
-# KAYNAK: Nove Performance lib/queries/tree.ts:331-333 @ d5d0e5d
+# KAYNAK: Nove Performance lib/queries/tree.ts:360-362 @ b1cff8d
 def measured_krs_of(krs):
-    return [kr for kr in krs if kr["measured_by_cutoff"]]
+    """Yıllık ortalamaya giren KR'lar: değerlendirilebilir ve kesime kadar ölçülmüş. Atılan KR'ın ağırlığı kalanlar
+    arasında yeniden oranlanır (`obj_pct` verilen KR'ların ağırlığına böler). Bekleyen yönetim kararı (Bahadır Bey):
+    "Veri Bekleniyor" KR %0 sayılırsa yalnız buradaki `measured_by_cutoff` koşulu ve `std_krs_of` değişir."""
+    return [kr for kr in krs if kr["measured_by_cutoff"] and kr["evaluable"]]
 
 
 # KAYNAK: Nove Performance lib/queries/tree.ts:351-356 @ d5d0e5d
@@ -439,11 +458,11 @@ def measured_only(depts):
             for d in depts]
 
 
-# KAYNAK: Nove Performance lib/queries/std.ts:33-39 @ d5d0e5d
+# KAYNAK: Nove Performance lib/queries/std.ts:51-57 @ b1cff8d
 def std_krs_of(krs):
     out = []
     for kr in krs:
-        if kr["std"] is None:
+        if not kr["evaluable"] or kr["std"] is None:
             continue
         swapped = {**kr, "current": kr["std"]["current"], "target": kr["std"]["target"]}
         if is_measurable(swapped):
@@ -451,15 +470,21 @@ def std_krs_of(krs):
     return out
 
 
-# KAYNAK: Nove Performance lib/queries/std.ts:41 @ d5d0e5d
+# KAYNAK: Nove Performance lib/queries/std.ts:60-61 @ b1cff8d
 def _measurable_count(krs):
-    return len([k for k in krs if is_measurable(k)])
+    return len([k for k in krs if k["evaluable"] and is_measurable(k)])
 
 
-# KAYNAK: Nove Performance lib/queries/std.ts:16-25,43-48 @ d5d0e5d
-def _build(annual, std, with_std, measurable):
+# KAYNAK: Nove Performance lib/queries/std.ts:64-65 @ b1cff8d
+def _all_out_of_scope(krs):
+    """En az bir KR var ve hiçbiri değerlendirilebilir değil: `annual` boş ortalamadır (0), sonuç değil."""
+    return len(krs) > 0 and all(not k["evaluable"] for k in krs)
+
+
+# KAYNAK: Nove Performance lib/queries/std.ts:16-36,67-73 @ b1cff8d
+def _build(annual, std, with_std, measurable, out_of_scope):
     return {"annual": annual, "std": std, "status_pct": std if std is not None else annual,
-            "with_std": with_std, "measurable": measurable}
+            "with_std": with_std, "measurable": measurable, "out_of_scope": out_of_scope}
 
 
 # KAYNAK: Nove Performance lib/queries/std.ts:50-51 @ d5d0e5d
@@ -467,22 +492,23 @@ def _std_objectives(objectives):
     return [{**o, "krs": std_krs_of(o["krs"])} for o in objectives]
 
 
-# KAYNAK: Nove Performance lib/queries/std.ts:53-56 @ d5d0e5d
+# KAYNAK: Nove Performance lib/queries/std.ts:78-89 @ b1cff8d
 def kr_pair(kr):
     swapped = std_krs_of([kr])
+    # `annual` dışarıdaki KR'da da kendi değeridir: satır girileni gösterir, yalnız üstteki ortalamalar atlar.
     return _build(kr_pct(kr), kr_pct(swapped[0]) if swapped else None,
-                  1 if swapped else 0, 1 if is_measurable(kr) else 0)
+                  1 if swapped else 0, _measurable_count([kr]), not kr["evaluable"])
 
 
-# KAYNAK: Nove Performance lib/queries/std.ts:58-66 @ d5d0e5d
+# KAYNAK: Nove Performance lib/queries/std.ts:91-100 @ b1cff8d
 def obj_pair(obj):
     std_krs = std_krs_of(obj["krs"])
     return _build(obj_pct(measured_krs_of(obj["krs"])),
                   obj_pct(std_krs) if len(std_krs) > 0 else None,
-                  len(std_krs), _measurable_count(obj["krs"]))
+                  len(std_krs), _measurable_count(obj["krs"]), _all_out_of_scope(obj["krs"]))
 
 
-# KAYNAK: Nove Performance lib/queries/std.ts:68-76 @ d5d0e5d
+# KAYNAK: Nove Performance lib/queries/std.ts:102-111 @ b1cff8d
 def dept_pair(dept):
     std_krs = [k for o in dept["objectives"] for k in std_krs_of(o["krs"])]
     measurable = 0
@@ -490,10 +516,10 @@ def dept_pair(dept):
         measurable = measurable + _measurable_count(o["krs"])
     return _build(dept_pct([{**o, "krs": measured_krs_of(o["krs"])} for o in dept["objectives"]]),
                   dept_pct(_std_objectives(dept["objectives"])) if len(std_krs) > 0 else None,
-                  len(std_krs), measurable)
+                  len(std_krs), measurable, _all_out_of_scope([k for o in dept["objectives"] for k in o["krs"]]))
 
 
-# KAYNAK: Nove Performance lib/queries/std.ts:78-89 @ d5d0e5d
+# KAYNAK: Nove Performance lib/queries/std.ts:113-125 @ b1cff8d
 def company_pair(depts):
     objectives = [o for d in depts for o in d["objectives"]]
     std_krs = [k for o in objectives for k in std_krs_of(o["krs"])]
@@ -503,4 +529,4 @@ def company_pair(depts):
     return _build(company_pct(measured_only(depts)),
                   company_pct([{"objectives": _std_objectives(d["objectives"])} for d in depts])
                   if len(std_krs) > 0 else None,
-                  len(std_krs), measurable)
+                  len(std_krs), measurable, _all_out_of_scope([k for o in objectives for k in o["krs"]]))

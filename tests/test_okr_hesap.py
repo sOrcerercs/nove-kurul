@@ -317,10 +317,13 @@ class StdTesti(unittest.TestCase):
 M1, M2, M3, M4 = "2026-09", "2026-10", "2026-11", "2026-12"
 
 
-def _tkr(id_, objective_id="o1", start=0, current=0, target=100, rollup="sum", unit="", weight=None):
-    return {"id": id_, "objective_id": objective_id, "title_tr": f"KR {id_}", "start": start,
-            "current": current, "target": target, "unit": unit, "rollup": rollup, "weight": weight,
-            "owner_user_id": "u1"}
+def _tkr(id_, objective_id="o1", start=0, current=0, target=100, rollup="sum", unit="", weight=None,
+         **ek):
+    d = {"id": id_, "objective_id": objective_id, "title_tr": f"KR {id_}", "start": start,
+         "current": current, "target": target, "unit": unit, "rollup": rollup, "weight": weight,
+         "owner_user_id": "u1"}
+    d.update(ek)
+    return d
 
 
 def _ay(kr_id, month, value):
@@ -511,7 +514,7 @@ class AgacTesti(unittest.TestCase):
 def _pkr(**ek):
     d = {"id": "k", "title_tr": "", "start": 0, "current": 900, "target": 3000, "unit": "", "rollup": "sum",
          "weight": None, "owner_name": "", "latest_month": None, "measured_by_cutoff": True, "std": None,
-         "bridge": False}
+         "bridge": False, "evaluation_from": None, "evaluable": True}
     d.update(ek)
     return d
 
@@ -560,6 +563,118 @@ class CiftTesti(unittest.TestCase):
         self.assertEqual((out[0]["current"], out[0]["target"]), (900, 1000))
 
 
+# --- İlk değerlendirme ayı (Nove Performance dc93e57, b1cff8d) ---
+
+class DegerlendirmeUygunluguTesti(unittest.TestCase):
+    """Site: lib/domain/__tests__/std.test.ts 'isEvaluable' ile aynı sınırlar."""
+
+    def test_ay_yoksa_uygun(self):
+        self.assertTrue(h.is_evaluable(None, "2027-06-29"))
+
+    def test_kesim_yoksa_uygun(self):
+        self.assertTrue(h.is_evaluable("2027-06", None))
+
+    def test_ay_bitmeden_disarida(self):
+        self.assertFalse(h.is_evaluable("2027-06", "2027-06-29"))
+
+    def test_ayin_son_gunu_icerde(self):
+        self.assertTrue(h.is_evaluable("2027-06", "2027-06-30"))
+
+    def test_sonraki_ay_icerde(self):
+        self.assertTrue(h.is_evaluable("2027-06", "2027-07-05"))
+
+
+class DegerlendirmeAgacTesti(unittest.TestCase):
+    ICINDE = "2026-11-15"      # son tamamlanan ay 2026-10: 2026-11'den başlayan KR dışarıda
+    SONU = "2026-11-30"        # 2026-11 tamamlandı: içeride
+
+    def _yukle(self, rows, as_of):
+        return h.load_tree(rows, ["p26"], as_of)[1]
+
+    def test_kr_alanlari(self):
+        rows = _satirlar(key_results=[_tkr("k1", evaluation_from=M3)], monthly=[_ay("k1", M1, 40)])
+        k = _kr_bul(self._yukle(rows, self.ICINDE), "k1")
+        self.assertEqual(k["evaluation_from"], M3)
+        self.assertFalse(k["evaluable"])
+        self.assertEqual(k["current"], 40)              # girilen değer kalır
+        self.assertTrue(k["measured_by_cutoff"])
+        self.assertTrue(_kr_bul(self._yukle(rows, self.SONU), "k1")["evaluable"])
+
+    def test_ay_yoksa_uygun(self):
+        k = _kr_bul(self._yukle(_satirlar(key_results=[_tkr("k1")], monthly=[_ay("k1", M1, 40)]), self.ICINDE),
+                    "k1")
+        self.assertIsNone(k["evaluation_from"])
+        self.assertTrue(k["evaluable"])
+
+    def test_kopru_de_tarihle_karar_verir(self):
+        k = _kr_bul(self._yukle(_satirlar(key_results=[_tkr("k1", current=42, evaluation_from=M3)]), self.ICINDE),
+                    "k1")
+        self.assertTrue(k["bridge"])
+        self.assertFalse(k["evaluable"])
+        self.assertNotIn("k1", _kr_idleri(h.measured_only(self._yukle(
+            _satirlar(key_results=[_tkr("k1", current=42, evaluation_from=M3)]), self.ICINDE))))
+
+    def test_veri_var_ama_disarida_objective_100(self):
+        """Site: evaluation-from.test.ts 'a not-yet-evaluable KR with data does not move the objective'."""
+        rows = _satirlar(
+            key_results=[_tkr("uygun", rollup="last", weight=50),
+                         _tkr("disarida", rollup="last", weight=50, evaluation_from=M3)],
+            monthly=[_ay("uygun", M1, 100), _ay("disarida", M1, 0)])
+        depts = self._yukle(rows, self.ICINDE)
+        ob = depts[0]["objectives"][0]
+        p = h.obj_pair(ob)
+        self.assertEqual((p["annual"], p["status_pct"]), (100, 100))
+        self.assertFalse(p["out_of_scope"])
+        self.assertEqual((p["with_std"], p["measurable"]), (1, 1))
+        self.assertEqual([k["id"] for k in h.measured_krs_of(ob["krs"])], ["uygun"])
+        self.assertEqual(h.dept_pair(depts[0])["status_pct"], 100)
+        self.assertEqual(h.company_pair(depts)["status_pct"], 100)
+        kp = h.kr_pair(_kr_bul(depts, "disarida"))
+        self.assertTrue(kp["out_of_scope"])
+        self.assertEqual(kp["annual"], 0)               # satır kendi değerini taşır
+        self.assertIsNone(kp["std"])
+        self.assertEqual((kp["with_std"], kp["measurable"]), (0, 0))
+        self.assertFalse(h.kr_pair(_kr_bul(depts, "uygun"))["out_of_scope"])
+
+    def test_ay_tamamlaninca_girer(self):
+        rows = _satirlar(
+            key_results=[_tkr("uygun", rollup="last", weight=50),
+                         _tkr("disarida", rollup="last", weight=50, evaluation_from=M3)],
+            monthly=[_ay("uygun", M1, 100), _ay("disarida", M1, 0)])
+        self.assertEqual(h.obj_pair(self._yukle(rows, self.SONU)[0]["objectives"][0])["annual"], 50)
+
+    def test_agirlik_kalanlar_arasinda_oranlanir(self):
+        rows = _satirlar(
+            key_results=[_tkr("a60", rollup="last", weight=60, evaluation_from=M3),
+                         _tkr("b40", rollup="last", weight=40)],
+            monthly=[_ay("a60", M1, 100), _ay("b40", M1, 30)])
+        p = h.obj_pair(self._yukle(rows, self.ICINDE)[0]["objectives"][0])
+        self.assertEqual((p["annual"], p["std"], p["status_pct"]), (30, 30, 30))
+
+    def test_hepsi_disarida_out_of_scope(self):
+        rows = _satirlar(key_results=[_tkr("k1", rollup="last", evaluation_from=M3),
+                                      _tkr("k2", rollup="last", evaluation_from=M4)],
+                         monthly=[_ay("k1", M1, 80), _ay("k2", M1, 90)])
+        depts = self._yukle(rows, self.ICINDE)
+        for p in (h.obj_pair(depts[0]["objectives"][0]), h.dept_pair(depts[0]), h.company_pair(depts)):
+            self.assertTrue(p["out_of_scope"])
+            self.assertEqual((p["annual"], p["std"], p["with_std"], p["measurable"]), (0, None, 0, 0))
+
+    def test_bos_seviye_out_of_scope_degil(self):
+        self.assertFalse(h.obj_pair(_pobj([]))["out_of_scope"])
+        self.assertFalse(h.dept_pair(_pdept([]))["out_of_scope"])
+        self.assertFalse(h.company_pair([])["out_of_scope"])
+        self.assertFalse(h.obj_pair(_pobj([_pkr(), _pkr(evaluable=False)]))["out_of_scope"])
+
+    def test_std_krs_of_disaridakini_atlar(self):
+        self.assertEqual(h.std_krs_of([_pstd(evaluable=False)]), [])
+        self.assertEqual(len(h.std_krs_of([_pstd(), _pstd(evaluable=False)])), 1)
+
+    def test_measured_krs_of_iki_kosul(self):
+        krs = [_pkr(id="a"), _pkr(id="b", evaluable=False), _pkr(id="c", measured_by_cutoff=False)]
+        self.assertEqual([k["id"] for k in h.measured_krs_of(krs)], ["a"])
+
+
 class DonemAraligiTesti(unittest.TestCase):
     def test_periods_in_range(self):
         def p(id_, s, e):
@@ -581,7 +696,7 @@ class KaynakBasliklariTesti(unittest.TestCase):
     def test_kaynak_basliklari(self):
         satirlar = (KOK / "bin" / "okr_hesap.py").read_text(encoding="utf-8").splitlines()
         desen = re.compile(
-            r"^# KAYNAK: Nove Performance lib/(domain|queries)/[a-z-]+\.ts:\d+(-\d+)?(,\d+(-\d+)?)* @ (d5d0e5d|04aace8|f440fa2)$")
+            r"^# KAYNAK: Nove Performance lib/(domain|queries)/[a-z-]+\.ts:\d+(-\d+)?(,\d+(-\d+)?)* @ (d5d0e5d|04aace8|f440fa2|dc93e57|b1cff8d)$")
         kaynaklar = [s for s in satirlar if s.startswith("# KAYNAK:")]
         self.assertTrue(kaynaklar)
         for s in kaynaklar:
